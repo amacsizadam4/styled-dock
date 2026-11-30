@@ -7,6 +7,20 @@ battery, time, and other Windows controls.
 
 Download the [latest Windows executable or portable ZIP](https://github.com/amacsizadam4/styled-dock/releases/latest).
 
+## Screenshots
+
+### App dock and status bar
+
+Pin and switch between apps from the dock, reach recent downloads, and see system status in the top bar.
+
+![Styled Dock on the Windows 11 desktop, with pinned and running apps below and system status above](docs/screenshots/dock-and-top-bar.png)
+
+### Appearance settings
+
+Change the color mode, dock size, hover zoom, and background opacity.
+
+![Styled Dock Appearance settings showing color mode, dock size, hover zoom, and opacity controls](docs/screenshots/appearance-settings.png)
+
 ## About this project
 
 I'm not a professional developer. This project was made using **AI generation
