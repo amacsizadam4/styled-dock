@@ -210,8 +210,20 @@ previews cancel correctly; and the visual checks show no clipping or unreadable 
   hosted apps. The unreleased watcher retains window AppIDs, preserves relaunch
   metadata/profile arguments in shell links, and avoids executable-only matching
   for hosted apps. Real Edge/WhatsApp and other browser-profile checks remain open.
-- [ ] Reveal app windows while hovering during a file drag, improve packaged-app
-  file activation, and verify complete file-drop workflows.
+- [x] Reveal app windows while hovering during a file drag. A dwell on a running
+  app reveals its only window or opens the live picker, where a second dwell
+  reveals the chosen window. Existing dock icon drops and pinning use the same
+  drop actions as before.
+- [x] Verify real Explorer drags into a single Notepad window, a minimized window,
+  and a specific preview with two windows. The interactive Windows run on
+  2026-11-30 also passed early leave, Escape, direct icon drops, and normal hover
+  after the drag. A pin created by dropping from Explorer could be unpinned. The
+  Windows build and 15 focused dock and watcher tests passed, including native
+  shell file data and OLE target callbacks.
+- [ ] Verify closing a window during the dwell, both executable and shortcut
+  pinning separately, and browser profile and hosted-app targets. Native-scale
+  picker and divider captures remain pending.
+- [ ] Improve packaged-app file activation and verify complete file-drop workflows.
 - [ ] Define virtual-desktop behavior and display-specific window lists before
   adding simultaneous docks on multiple monitors.
 - [ ] Consider optional Win+number mapping; today those keys still use Explorer's pins.

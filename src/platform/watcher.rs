@@ -383,9 +383,17 @@ pub fn title(window: HWND) -> String {
 }
 
 pub fn focus(window: HWND) {
+    let _ = bring_forward(window, false);
+}
+
+pub fn reveal_for_drop(window: HWND) -> bool {
+    bring_forward(window, true)
+}
+
+fn bring_forward(window: HWND, during_drop: bool) -> bool {
     unsafe {
         if !IsWindow(Some(window)).as_bool() {
-            return;
+            return false;
         }
         if IsIconic(window).as_bool() {
             let _ = ShowWindowAsync(window, SW_RESTORE);
@@ -396,7 +404,23 @@ pub fn focus(window: HWND) {
         } else {
             window
         };
-        if !SetForegroundWindow(target).as_bool() {
+        if SetForegroundWindow(target).as_bool() {
+            return true;
+        }
+        if during_drop {
+            // Explorer still owns the drag input. If Windows denies foreground
+            // transfer, raise the drop destination without taking activation.
+            SetWindowPos(
+                target,
+                Some(HWND_TOP),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+            )
+            .is_ok()
+        } else {
             let _ = FlashWindowEx(&FLASHWINFO {
                 cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
                 hwnd: window,
@@ -404,6 +428,7 @@ pub fn focus(window: HWND) {
                 uCount: 2,
                 dwTimeout: 0,
             });
+            false
         }
     }
 }

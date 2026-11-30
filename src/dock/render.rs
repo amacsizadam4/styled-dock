@@ -261,7 +261,10 @@ impl Renderer {
             self.brush.SetColor(&color(0x171c2a, self.opacity));
             // Preserve the transparent clear outside the antialiased panel.
             let bounds = scene.panel;
-            let radius = layout.dock.radius().min(bounds.width.min(bounds.height) / 2.0);
+            let radius = layout
+                .dock
+                .radius()
+                .min(bounds.width.min(bounds.height) / 2.0);
             let panel = D2D1_ROUNDED_RECT {
                 rect: rect(bounds.x, bounds.y, bounds.width, bounds.height),
                 radiusX: radius,

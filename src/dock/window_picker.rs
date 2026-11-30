@@ -19,12 +19,27 @@ use windows::core::{Error, HSTRING, Result, w};
 use crate::popup::{self, Font, MENU_BORDER, MENU_SURFACE, rgb};
 use crate::watcher;
 
+use super::file_drag::{DropTarget, Hover};
+
 pub(super) struct Picker {
     hwnd: HWND,
     pub target: String,
     previous: HWND,
     panel: Rc<Panel>,
     thumbnails: Vec<Thumbnail>,
+    drop_target: Option<DropTarget>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Mode {
+    Click,
+    FileDrag,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum DragHit {
+    Card(usize),
+    Page(usize),
 }
 
 pub(super) enum Input {
@@ -60,8 +75,15 @@ struct Panel {
 }
 
 impl Picker {
-    pub fn open(owner: HWND, anchor: POINT, target: &str, windows: &[HWND]) -> Result<Self> {
+    pub fn open(
+        owner: HWND,
+        anchor: POINT,
+        target: &str,
+        windows: &[HWND],
+        mode: Mode,
+    ) -> Result<Self> {
         unsafe {
+            let file_drag = matches!(mode, Mode::FileDrag);
             let previous = GetForegroundWindow();
             let active_owner = GetAncestor(previous, GA_ROOTOWNER);
             let cards: Vec<_> = windows
@@ -132,7 +154,13 @@ impl Picker {
             RegisterClassW(&class);
             // DWM renders the preview directly into this top-level window.
             let hwnd = CreateWindowExW(
-                WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+                WS_EX_TOOLWINDOW
+                    | WS_EX_TOPMOST
+                    | if file_drag {
+                        WS_EX_NOACTIVATE
+                    } else {
+                        WINDOW_EX_STYLE::default()
+                    },
                 class.lpszClassName,
                 &HSTRING::from(crate::i18n::text("Choose a window")),
                 WS_POPUP,
@@ -151,16 +179,22 @@ impl Picker {
                 previous,
                 panel,
                 thumbnails: Vec::new(),
+                drop_target: None,
             };
             let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, px(20), px(20));
             if !region.is_invalid() && SetWindowRgn(hwnd, Some(region), false) == 0 {
                 let _ = DeleteObject(region.into());
             }
             picker.show_page();
-            let _ = ShowWindow(hwnd, SW_SHOW);
-            let _ = SetForegroundWindow(hwnd);
-            if GetForegroundWindow() != hwnd {
-                return Err(Error::from_hresult(E_FAIL));
+            if file_drag {
+                picker.drop_target = Some(DropTarget::register(hwnd, owner, false)?);
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            } else {
+                let _ = ShowWindow(hwnd, SW_SHOW);
+                let _ = SetForegroundWindow(hwnd);
+                if GetForegroundWindow() != hwnd {
+                    return Err(Error::from_hresult(E_FAIL));
+                }
             }
             Ok(picker)
         }
@@ -168,6 +202,41 @@ impl Picker {
 
     pub fn dismissed(&self) -> bool {
         self.panel.dismissed.get()
+    }
+
+    pub fn for_file_drag(&self) -> bool {
+        self.drop_target.is_some()
+    }
+
+    pub fn drag_hover(&self) -> Option<Hover> {
+        self.drop_target.as_ref()?.hover()
+    }
+
+    pub fn drag_hit(&mut self, mut point: POINT) -> Option<DragHit> {
+        unsafe { ScreenToClient(self.hwnd, &mut point) }.ok().ok()?;
+        let panel = &self.panel;
+        if let Some(index) = panel.hit_card(point) {
+            let window = panel.cards[index].window;
+            if unsafe { IsWindow(Some(window)) }.as_bool() {
+                self.select(index);
+                return Some(DragHit::Card(index));
+            }
+        } else if panel.columns < panel.cards.len() {
+            let [left, right] = panel.page_buttons();
+            let first = panel.first();
+            if contains(left, point) && first > 0 {
+                return Some(DragHit::Page(first - panel.columns));
+            }
+            if contains(right, point) && first + panel.columns < panel.cards.len() {
+                return Some(DragHit::Page(first + panel.columns));
+            }
+        }
+        None
+    }
+
+    pub fn reveal(&mut self, index: usize) -> bool {
+        self.previous = HWND::default();
+        watcher::reveal_for_drop(self.panel.cards[index].window)
     }
 
     pub fn matches(&self, windows: &[HWND]) -> bool {
@@ -191,7 +260,7 @@ impl Picker {
     }
 
     pub fn input(&mut self, message: &MSG) -> Input {
-        if message.hwnd != self.hwnd {
+        if message.hwnd != self.hwnd || self.for_file_drag() {
             return Input::Ignored;
         }
         let panel = &self.panel;
@@ -243,14 +312,18 @@ impl Picker {
             }
             _ => return Input::Ignored,
         };
-        let first = panel.first();
-        if panel.selected.replace(next) != next {
-            if first != panel.first() {
+        self.select(next);
+        Input::Handled
+    }
+
+    pub fn select(&mut self, index: usize) {
+        let first = self.panel.first();
+        if self.panel.selected.replace(index) != index {
+            if first != self.panel.first() {
                 self.show_page();
             }
             let _ = unsafe { InvalidateRect(Some(self.hwnd), None, false) };
         }
-        Input::Handled
     }
 
     fn show_page(&mut self) {
@@ -266,6 +339,7 @@ impl Picker {
 
 impl Drop for Picker {
     fn drop(&mut self) {
+        drop(self.drop_target.take());
         self.thumbnails.clear();
         unsafe {
             if GetForegroundWindow() == self.hwnd && IsWindow(Some(self.previous)).as_bool() {

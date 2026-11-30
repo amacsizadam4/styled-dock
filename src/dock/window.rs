@@ -9,12 +9,16 @@ use windows::Win32::Foundation::{
 use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, ClientToScreen, CombineRgn, CreateRectRgnIndirect, CreateRoundRectRgn,
-    DeleteObject, EndPaint, InvalidateRect, PAINTSTRUCT, RGN_AND, RGN_ERROR, RGN_OR, SetWindowRgn,
+    DeleteObject, EndPaint, InvalidateRect, PAINTSTRUCT, RGN_AND, RGN_ERROR, RGN_OR,
+    ScreenToClient, SetWindowRgn,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemServices::MK_LBUTTON;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
-use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE, VK_LBUTTON,
+    VK_RBUTTON,
+};
 use windows::Win32::UI::Shell::{ABN_FULLSCREENAPP, ABN_POSCHANGED};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Error, HSTRING, Result, w};
@@ -33,13 +37,19 @@ use crate::taskbar::TaskbarLease;
 use crate::topbar::{Action, TopBar};
 use crate::watcher::{self, WM_APPS_CHANGED, Watcher};
 
-use super::window_picker::{Input as PickerInput, Picker};
+use super::file_drag::{self, DropTarget, Dwell, Hover, WM_FILE_DRAG};
+use super::window_picker::{DragHit, Input as PickerInput, Mode as PickerMode, Picker};
 
 const WM_RENDER_DOCK: u32 = WM_APP + 1;
 const HIDE_TIMER: usize = 1;
 const LABEL_TIMER: usize = 2;
 const RECOVERY_TIMER: usize = 3;
 const RECOVERY_INTERVAL_MS: u32 = 200;
+const FILE_DWELL_TIMER: usize = 4;
+const FILE_DWELL_TICK_MS: u32 = 32;
+const APP_DWELL: Duration = Duration::from_millis(550);
+const PREVIEW_DWELL: Duration = Duration::from_millis(350);
+const PICKER_CROSSING: Duration = Duration::from_millis(400);
 
 struct DockHotkeys {
     hwnd: HWND,
@@ -147,10 +157,14 @@ impl DockItem {
     }
 }
 fn app_divider(items: &[DockItem]) -> Option<usize> {
-    let last_pin = items.iter().rposition(|item| item.pinned && !item.utility())?;
-    items.iter().enumerate().skip(last_pin + 1).find_map(|(index, item)| {
-        (!item.pinned && !item.utility()).then_some(index)
-    })
+    let last_pin = items
+        .iter()
+        .rposition(|item| item.pinned && !item.utility())?;
+    items
+        .iter()
+        .enumerate()
+        .skip(last_pin + 1)
+        .find_map(|(index, item)| (!item.pinned && !item.utility()).then_some(index))
 }
 
 struct Press {
@@ -427,6 +441,13 @@ fn run_dock() -> Result<Exit> {
         let _hotkeys = DockHotkeys::new(hwnd);
         let accessible = crate::ui::accessibility::Surface::new(hwnd);
         windows::Win32::UI::Shell::DragAcceptFiles(hwnd, true);
+        let file_target = match DropTarget::register(hwnd, hwnd, true) {
+            Ok(target) => Some(target),
+            Err(error) => {
+                eprintln!("Could not register OLE file drops: {error}");
+                None
+            }
+        };
         let taskbar_created = RegisterWindowMessageW(w!("TaskbarCreated"));
         if taskbar_created == 0 {
             return Err(Error::from_thread());
@@ -517,6 +538,8 @@ fn run_dock() -> Result<Exit> {
         let mut message = MSG::default();
         let mut pressed: Option<Press> = None;
         let mut picker: Option<Picker> = None;
+        let mut file_reveal = FileReveal::default();
+        let mut file_dwell_running = false;
         let mut cursor: Option<POINT> = None;
         let mut label = HoverLabel::default();
         let mut frame_pending = true;
@@ -556,7 +579,12 @@ fn run_dock() -> Result<Exit> {
                         (scene, frame_pending) =
                             animation.frame(layout, &items, x, held, hidden, drag);
                         let hovered = cursor
-                            .filter(|_| !hidden && pressed.is_none() && picker.is_none())
+                            .filter(|_| {
+                                !hidden
+                                    && pressed.is_none()
+                                    && picker.is_none()
+                                    && !file_dwell_running
+                            })
                             .and_then(|point| scene.hit(point, layout.scale));
                         let hovered = label.visible(hwnd, hovered, appearance.label_delay_ms);
                         let overlay = hovered.map(|index| scene.overlay(layout, index));
@@ -687,7 +715,15 @@ fn run_dock() -> Result<Exit> {
                                 if let Some(action) = dock_system_action(&item.pin.target) {
                                     send(Request::System(action))?;
                                 } else if item.windows.len() > 1 {
-                                    picker = open_picker(hwnd, &scene, layout, index, item, anchor);
+                                    picker = open_picker(
+                                        hwnd,
+                                        &scene,
+                                        layout,
+                                        index,
+                                        item,
+                                        anchor,
+                                        PickerMode::Click,
+                                    );
                                 } else if matches!(
                                     watcher::activate(&item.windows),
                                     watcher::Activation::Missing
@@ -862,6 +898,75 @@ fn run_dock() -> Result<Exit> {
                             continue;
                         }
                         match message.message {
+                            WM_FILE_DRAG | WM_TIMER
+                                if message.message == WM_FILE_DRAG
+                                    || message.wParam.0 == FILE_DWELL_TIMER =>
+                            {
+                                let hover = file_target
+                                    .as_ref()
+                                    .and_then(DropTarget::hover)
+                                    .filter(|_| visible && pressed.is_none());
+                                if hover.is_some() && settings.auto_hide && hidden {
+                                    hidden = false;
+                                    frame_pending = true;
+                                }
+                                let (active, focused) = file_reveal.update(
+                                    hwnd,
+                                    &scene,
+                                    layout,
+                                    &items,
+                                    hover,
+                                    &mut picker,
+                                );
+                                if let Some(target) = focused {
+                                    animation.activate(target, Activation::Focus);
+                                    frame_pending = true;
+                                }
+                                if active != file_dwell_running {
+                                    file_dwell_running = active;
+                                    frame_pending = true;
+                                    if active {
+                                        cursor = None;
+                                        label.reset(hwnd);
+                                        let _ = KillTimer(Some(hwnd), HIDE_TIMER);
+                                        SetTimer(
+                                            Some(hwnd),
+                                            FILE_DWELL_TIMER,
+                                            FILE_DWELL_TICK_MS,
+                                            None,
+                                        );
+                                    } else {
+                                        let _ = KillTimer(Some(hwnd), FILE_DWELL_TIMER);
+                                        if crate::ui::accessibility::pointer_inside(hwnd) {
+                                            let mut point = POINT::default();
+                                            if GetCursorPos(&mut point).is_ok()
+                                                && ScreenToClient(hwnd, &mut point).as_bool()
+                                            {
+                                                cursor = Some(point);
+                                            }
+                                        } else if settings.auto_hide
+                                            && hide_now(hwnd, appearance.auto_hide_delay_ms)
+                                        {
+                                            hidden = true;
+                                        }
+                                    }
+                                }
+                                if message.message == WM_TIMER {
+                                    continue;
+                                }
+                                if let Some(target) = &file_target {
+                                    for (mut point, paths) in target.take_drops() {
+                                        if ScreenToClient(hwnd, &mut point).as_bool() {
+                                            let item = scene
+                                                .hit(point, layout.scale)
+                                                .map(|index| &items[index]);
+                                            drop_files(hwnd, item, paths, &mut pins, &send)?;
+                                            watcher.refresh();
+                                        }
+                                    }
+                                }
+                                continue;
+                            }
                             crate::ui::accessibility::WM_FOCUS => {
                                 if let Some(icon) = accessible
                                     .focused()
@@ -911,62 +1016,16 @@ fn run_dock() -> Result<Exit> {
                             }
                             WM_DROPFILES => {
                                 use windows::Win32::UI::Shell::{
-                                    DragFinish, DragQueryFileW, DragQueryPoint, HDROP,
+                                    DragFinish, DragQueryPoint, HDROP,
                                 };
                                 let drop = HDROP(message.wParam.0 as *mut _);
                                 let mut point = POINT::default();
                                 let _ = DragQueryPoint(drop, &mut point);
-                                let count = DragQueryFileW(drop, u32::MAX, None);
-                                let mut paths = Vec::new();
-                                for index in 0..count.min(256) {
-                                    let length = DragQueryFileW(drop, index, None);
-                                    let mut name = vec![0u16; length as usize + 1];
-                                    let read = DragQueryFileW(drop, index, Some(&mut name));
-                                    paths.push(String::from_utf16_lossy(&name[..read as usize]));
-                                }
+                                let paths = file_drag::read_paths(drop);
                                 DragFinish(drop);
-                                if let Some(index) = scene
-                                    .hit(point, layout.scale)
-                                    .filter(|&index| !items[index].utility())
-                                {
-                                    send(Request::LaunchFiles(items[index].pin.clone(), paths))?;
-                                } else {
-                                    let previous = pins.clone();
-                                    for target in paths {
-                                        let path = std::path::Path::new(&target);
-                                        if pins.len() < config::MAX_PINS
-                                            && path
-                                                .extension()
-                                                .and_then(|ext| ext.to_str())
-                                                .is_some_and(|ext| {
-                                                    ext.eq_ignore_ascii_case("exe")
-                                                        || ext.eq_ignore_ascii_case("lnk")
-                                                })
-                                            && !pins.iter().any(|pin| {
-                                                watcher::key(&pin.target) == watcher::key(&target)
-                                            })
-                                        {
-                                            pins.push(Pin {
-                                                name: path
-                                                    .file_stem()
-                                                    .unwrap_or_default()
-                                                    .to_string_lossy()
-                                                    .into_owned(),
-                                                target,
-                                            });
-                                        }
-                                    }
-                                    if let Err(error) = Source::open()
-                                        .and_then(|source| source.save_pins(&previous, &pins))
-                                    {
-                                        pins = previous;
-                                        show_dock_error(
-                                            hwnd,
-                                            crate::i18n::text("Could not pin the dropped apps."),
-                                            &error,
-                                        );
-                                    }
-                                }
+                                let item =
+                                    scene.hit(point, layout.scale).map(|index| &items[index]);
+                                drop_files(hwnd, item, paths, &mut pins, &send)?;
                                 watcher.refresh();
                                 continue;
                             }
@@ -1245,6 +1304,9 @@ fn run_dock() -> Result<Exit> {
                                 continue;
                             }
                             WM_MOUSEMOVE => {
+                                if file_dwell_running {
+                                    continue;
+                                }
                                 if settings.auto_hide {
                                     let _ = KillTimer(Some(hwnd), HIDE_TIMER);
                                     if hidden {
@@ -1286,6 +1348,7 @@ fn run_dock() -> Result<Exit> {
                                 }
                                 frame_pending = true;
                                 if settings.auto_hide
+                                    && !file_dwell_running
                                     && hide_now(hwnd, appearance.auto_hide_delay_ms)
                                 {
                                     hidden = true;
@@ -1293,7 +1356,7 @@ fn run_dock() -> Result<Exit> {
                             }
                             WM_TIMER if message.wParam.0 == HIDE_TIMER => {
                                 let _ = KillTimer(Some(hwnd), HIDE_TIMER);
-                                if cursor.is_none() {
+                                if cursor.is_none() && !file_dwell_running {
                                     hidden = true;
                                     frame_pending = true;
                                 }
@@ -1396,7 +1459,13 @@ fn run_dock() -> Result<Exit> {
                                                 let mut anchor = point;
                                                 let _ = ClientToScreen(hwnd, &mut anchor);
                                                 picker = open_picker(
-                                                    hwnd, &scene, layout, index, item, anchor,
+                                                    hwnd,
+                                                    &scene,
+                                                    layout,
+                                                    index,
+                                                    item,
+                                                    anchor,
+                                                    PickerMode::Click,
                                                 );
                                             }
                                             continue;
@@ -1436,6 +1505,7 @@ fn open_picker(
     index: usize,
     item: &DockItem,
     fallback_anchor: POINT,
+    mode: PickerMode,
 ) -> Option<Picker> {
     let anchor = scene.icons.get(index).map_or(fallback_anchor, |icon| {
         let mut point = POINT {
@@ -1445,13 +1515,161 @@ fn open_picker(
         let _ = unsafe { ClientToScreen(hwnd, &mut point) };
         point
     });
-    match Picker::open(hwnd, anchor, &item.pin.target, &item.windows) {
+    match Picker::open(hwnd, anchor, &item.pin.target, &item.windows, mode) {
         Ok(picker) => Some(picker),
         Err(error) => {
             eprintln!("Could not open window picker: {error}");
             None
         }
     }
+}
+
+#[derive(Default)]
+struct FileReveal {
+    app: Dwell<(u64, String)>,
+    windows: Vec<HWND>,
+    preview: Dwell<(u64, DragHit)>,
+    outside_since: Option<Instant>,
+}
+
+impl FileReveal {
+    fn update<'a>(
+        &mut self,
+        hwnd: HWND,
+        scene: &Scene,
+        layout: Layout,
+        items: &'a [DockItem],
+        hover: Option<Hover>,
+        picker: &mut Option<Picker>,
+    ) -> (bool, Option<&'a str>) {
+        let now = Instant::now();
+        let mut screen = POINT::default();
+        let mouse_drag = unsafe {
+            GetAsyncKeyState(VK_ESCAPE.0.into()) >= 0
+                && [VK_LBUTTON, VK_RBUTTON]
+                    .iter()
+                    .any(|key| GetAsyncKeyState(key.0.into()) < 0)
+                && GetCursorPos(&mut screen).is_ok()
+        };
+        let hover = hover.filter(|_| mouse_drag);
+        let dock_hit = hover.and_then(|hover| {
+            let mut point = screen;
+            unsafe { ScreenToClient(hwnd, &mut point) }
+                .as_bool()
+                .then_some(())?;
+            let index = scene.hit(point, layout.scale)?;
+            Some((hover, index, &items[index]))
+        });
+        let candidate = dock_hit
+            .filter(|(_, _, item)| !item.windows.is_empty())
+            .map(|(hover, _, item)| (hover.entry, item.pin.target.clone()));
+        if self.app.target() != candidate.as_ref() {
+            self.windows = dock_hit.map_or_else(Vec::new, |(_, _, item)| item.windows.clone());
+        }
+        let app_ready = self.app.ready(candidate, now, APP_DWELL);
+
+        if let Some(open) = picker.as_mut().filter(|open| open.for_file_drag()) {
+            let owner = items.iter().find(|item| item.pin.target == open.target);
+            let same_icon = dock_hit.is_some_and(|(_, _, item)| item.pin.target == open.target);
+            let preview = open.drag_hover().filter(|_| mouse_drag);
+            let hit = preview.and_then(|hover| open.drag_hit(screen).map(|hit| (hover.entry, hit)));
+            if same_icon || preview.is_some() {
+                self.outside_since = None;
+            }
+            // OLE sends DragLeave before DragEnter, with a gap between the dock
+            // and the picker. Only a registered target can start a dwell.
+            let crossing = dock_hit.is_none()
+                && now.duration_since(*self.outside_since.get_or_insert(now)) < PICKER_CROSSING;
+            if mouse_drag
+                && let Some(owner) = owner.filter(|item| open.matches(&item.windows))
+                && (same_icon || preview.is_some() || crossing)
+            {
+                let ready = self.preview.ready(hit, now, PREVIEW_DWELL);
+                if let Some((_, hit)) = hit.filter(|_| ready) {
+                    match hit {
+                        DragHit::Page(index) => open.select(index),
+                        DragHit::Card(index) => {
+                            let focused = open.reveal(index).then_some(owner.pin.target.as_str());
+                            drop(picker.take());
+                            return (hover.is_some(), focused);
+                        }
+                    }
+                }
+                return (true, None);
+            }
+            drop(picker.take());
+        } else if hover.is_some() {
+            drop(picker.take());
+        }
+        self.preview.ready(None, now, PREVIEW_DWELL);
+        self.outside_since = None;
+        if let Some((hover, index, item)) = dock_hit.filter(|_| app_ready)
+            && self.windows.len() == item.windows.len()
+            && self.windows.iter().all(|&window| {
+                item.windows.contains(&window) && unsafe { IsWindow(Some(window)) }.as_bool()
+            })
+        {
+            if let [window] = self.windows.as_slice() {
+                let focused = watcher::reveal_for_drop(*window).then_some(item.pin.target.as_str());
+                return (true, focused);
+            }
+            *picker = open_picker(
+                hwnd,
+                scene,
+                layout,
+                index,
+                item,
+                hover.point,
+                PickerMode::FileDrag,
+            );
+        }
+        (hover.is_some(), None)
+    }
+}
+
+fn drop_files(
+    hwnd: HWND,
+    item: Option<&DockItem>,
+    paths: Vec<String>,
+    pins: &mut Vec<Pin>,
+    send: &impl Fn(Request) -> Result<()>,
+) -> Result<()> {
+    if let Some(item) = item.filter(|item| !item.utility()) {
+        return send(Request::LaunchFiles(item.pin.clone(), paths));
+    }
+    let previous = pins.clone();
+    for target in paths {
+        let path = std::path::Path::new(&target);
+        if pins.len() < config::MAX_PINS
+            && path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| {
+                    ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("lnk")
+                })
+            && !pins
+                .iter()
+                .any(|pin| watcher::key(&pin.target) == watcher::key(&target))
+        {
+            pins.push(Pin {
+                name: path
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                target,
+            });
+        }
+    }
+    if let Err(error) = Source::open().and_then(|source| source.save_pins(&previous, pins)) {
+        *pins = previous;
+        show_dock_error(
+            hwnd,
+            crate::i18n::text("Could not pin the dropped apps."),
+            &error,
+        );
+    }
+    Ok(())
 }
 
 fn hide_now(hwnd: HWND, delay_ms: u32) -> bool {
