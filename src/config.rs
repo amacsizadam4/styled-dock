@@ -60,6 +60,7 @@ fn automatic_language() -> String {
 pub struct Dock {
     pub show_start: bool,
     pub show_search: bool,
+    pub show_task_view: bool,
     pub show_downloads: bool,
     pub start_position: usize,
     pub search_position: usize,
@@ -71,6 +72,7 @@ impl Default for Dock {
         Self {
             show_start: true,
             show_search: true,
+            show_task_view: true,
             show_downloads: true,
             start_position: 0,
             search_position: 0,
@@ -165,6 +167,7 @@ impl Appearance {
 #[serde(default, deny_unknown_fields)]
 pub struct TopBar {
     pub enabled: bool,
+    pub auto_hide: bool,
     pub show_tray: bool,
 }
 
@@ -172,7 +175,33 @@ impl Default for TopBar {
     fn default() -> Self {
         Self {
             enabled: true,
+            auto_hide: false,
             show_tray: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum DockEdge {
+    #[default]
+    Bottom,
+    Left,
+    Right,
+}
+
+impl DockEdge {
+    pub const ALL: [Self; 3] = [Self::Bottom, Self::Left, Self::Right];
+
+    pub fn vertical(self) -> bool {
+        self != Self::Bottom
+    }
+
+    fn config_name(self) -> &'static str {
+        match self {
+            Self::Bottom => "bottom",
+            Self::Left => "left",
+            Self::Right => "right",
         }
     }
 }
@@ -181,6 +210,7 @@ impl Default for TopBar {
 #[serde(default, deny_unknown_fields)]
 pub struct Placement {
     pub monitor: String,
+    pub edge: DockEdge,
     pub reserve_space: bool,
     pub auto_hide: bool,
     pub hide_on_fullscreen: bool,
@@ -191,6 +221,7 @@ impl Default for Placement {
     fn default() -> Self {
         Self {
             monitor: "primary".into(),
+            edge: DockEdge::Bottom,
             reserve_space: false,
             auto_hide: false,
             hide_on_fullscreen: true,
@@ -355,6 +386,7 @@ impl Source {
         for (key, enabled) in [
             ("show_start", config.dock.show_start),
             ("show_search", config.dock.show_search),
+            ("show_task_view", config.dock.show_task_view),
             ("show_downloads", config.dock.show_downloads),
         ] {
             put(&mut document["dock"][key], value(enabled));
@@ -370,6 +402,10 @@ impl Source {
             &mut document["placement"]["monitor"],
             value(&placement.monitor),
         );
+        put(
+            &mut document["placement"]["edge"],
+            value(placement.edge.config_name()),
+        );
         for (key, enabled) in [
             ("reserve_space", placement.reserve_space),
             ("auto_hide", placement.auto_hide),
@@ -381,6 +417,10 @@ impl Source {
         put(
             &mut document["top_bar"]["enabled"],
             value(config.top_bar.enabled),
+        );
+        put(
+            &mut document["top_bar"]["auto_hide"],
+            value(config.top_bar.auto_hide),
         );
         put(
             &mut document["top_bar"]["show_tray"],
@@ -758,6 +798,13 @@ mod tests {
     fn appearance_defaults_and_partial_config_are_compatible() -> Result<()> {
         let path = Path::new("config.toml");
         let legacy = parse("pinned = []", path)?;
+        let fresh = parse(DEFAULTS, path)?;
+        assert!(fresh.placement.reserve_space && fresh.placement.hide_taskbar);
+        assert!(fresh.top_bar.enabled && fresh.top_bar.show_tray);
+        assert!(!legacy.placement.reserve_space && !legacy.placement.hide_taskbar);
+        assert!(!legacy.top_bar.show_tray);
+        assert!(!legacy.top_bar.auto_hide);
+        assert_eq!(legacy.placement.edge, DockEdge::Bottom);
         assert!(!legacy.general.setup_completed);
         assert!(legacy.general.auto_update);
         assert_eq!(legacy.general.language, "auto");
@@ -868,9 +915,12 @@ target = '%WINDIR%\explorer.exe'
             draft.appearance.edge_padding = 24;
             draft.appearance.label_delay_ms = 1500;
             draft.top_bar.show_tray = false;
+            draft.top_bar.auto_hide = true;
+            draft.placement.edge = DockEdge::Right;
             draft.dock = Dock {
                 show_start: false,
                 show_search: true,
+                show_task_view: false,
                 show_downloads: false,
                 start_position: 5,
                 search_position: 2,
@@ -883,6 +933,8 @@ target = '%WINDIR%\explorer.exe'
             assert_eq!(saved.appearance, draft.appearance);
             assert_eq!(saved.dock, draft.dock);
             assert!(!saved.top_bar.show_tray);
+            assert!(saved.top_bar.auto_hide);
+            assert_eq!(saved.placement.edge, DockEdge::Right);
             let text = fs::read_to_string(&path).map_err(io_error)?;
             let source = Source {
                 path: path.clone(),

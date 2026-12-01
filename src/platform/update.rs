@@ -51,10 +51,21 @@ pub fn start(install: bool) -> Result<()> {
     if install {
         command.arg("-Install");
     }
-    *worker = Some(command.spawn().map_err(Error::from)?);
+    let status = root().join("status.txt");
+    std::fs::write(&status, "Checking for updates...").map_err(Error::from)?;
+    match command.spawn() {
+        Ok(child) => *worker = Some(child),
+        Err(error) => {
+            let _ = std::fs::write(&status, "Could not start the update checker.");
+            return Err(Error::from(error));
+        }
+    }
     Ok(())
 }
 pub fn status() -> String {
+    if cfg!(debug_assertions) {
+        return crate::i18n::text("Updates are disabled in development builds.").to_string();
+    }
     let text = std::fs::read_to_string(root().join("status.txt"))
         .unwrap_or_else(|_| "Ready to check for updates.".into());
     // Status identifiers are translated here, rather than in the helper process.

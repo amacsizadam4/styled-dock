@@ -10,6 +10,7 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, Error, Result};
 
+use crate::config::DockEdge;
 use crate::layout::DockSize;
 use crate::{config, layout};
 
@@ -18,6 +19,7 @@ pub const WM_REPOSITION: u32 = WM_APP + 5;
 pub const WM_FULLSCREEN_CHECK: u32 = WM_APP + 6;
 pub const WM_SHELL_RESTART: u32 = WM_APP + 7;
 pub const WM_DESKTOP_RESUMED: u32 = WM_APP + 13;
+pub const REVEAL_EDGE_PX: i32 = 3;
 
 pub struct Placement {
     hwnd: HWND,
@@ -28,6 +30,7 @@ pub struct Placement {
     bounds: RECT,
     dock: DockSize,
     auto_hide: bool,
+    edge: DockEdge,
 }
 
 impl Placement {
@@ -54,10 +57,18 @@ impl Placement {
             bounds: RECT::default(),
             dock,
             auto_hide: settings.auto_hide,
+            edge: settings.edge,
         };
         state.update(count)?;
         if settings.reserve_space {
-            state.appbar = Some(AppBar::new(hwnd, ABE_BOTTOM)?);
+            state.appbar = Some(AppBar::new(
+                hwnd,
+                match settings.edge {
+                    DockEdge::Bottom => ABE_BOTTOM,
+                    DockEdge::Left => ABE_LEFT,
+                    DockEdge::Right => ABE_RIGHT,
+                },
+            )?);
             state.update(count)?;
         }
         Ok(state)
@@ -82,62 +93,56 @@ impl Placement {
     pub fn update(&mut self, count: usize) -> Result<()> {
         let monitor = select_monitor(&self.monitor);
         let info = monitor_info(monitor)?.monitorInfo;
-        unsafe {
-            // Move onto the selected monitor before reading this PMv2 window's DPI.
-            if self.monitor_handle != monitor {
-                self.monitor_handle = monitor;
-                self.bounds = RECT::default();
-                SetWindowPos(
-                    self.hwnd,
-                    None,
-                    info.rcMonitor.left,
-                    info.rcMonitor.top,
-                    1,
-                    1,
-                    SWP_NOACTIVATE | SWP_NOZORDER,
-                )?;
-            }
-            let dpi = GetDpiForWindow(self.hwnd) as f32;
-            let scale = |dips: f32| (dips * dpi / 96.0).round() as i32;
-            let band = self.dock.panel_height() + layout::BOTTOM_GAP;
-            let mut work = info.rcWork;
-            if self.auto_hide {
-                // The reveal strip must stay at the physical monitor edge,
-                // including while Explorer temporarily restores its taskbar.
-                work.bottom = info.rcMonitor.bottom;
-            }
-            if let Some(appbar) = &mut self.appbar {
-                work = appbar.reserve(info.rcMonitor, scale(band))?;
-            }
-            let width = scale(self.dock.panel_width(count) + self.dock.side_room())
-                .min(work.right - work.left)
-                .max(1);
-            let height = scale(band + self.dock.headroom())
-                .min(work.bottom - info.rcMonitor.top)
-                .max(1);
-            let x = work.left + (work.right - work.left - width) / 2;
-            let bounds = RECT {
-                left: x,
-                top: work.bottom - height,
-                right: x + width,
-                bottom: work.bottom,
+        let dpi = dpi_on_monitor(self.hwnd, monitor, info.rcMonitor)? as f32;
+        let scale = |dips: f32| (dips * dpi / 96.0).round() as i32;
+        let band = self.dock.panel_height() + layout::PANEL_INSET;
+        let screen = info.rcMonitor;
+        let work = if let Some(appbar) = &mut self.appbar {
+            appbar.reserve(screen, scale(band))?
+        } else {
+            info.rcWork
+        };
+        let length = scale(self.dock.panel_width(count) + self.dock.side_room());
+        let depth = scale(band + self.dock.headroom(self.edge));
+        let bounds = if self.edge.vertical() {
+            let height = length.clamp(1, (work.bottom - work.top).max(1));
+            let width = depth.clamp(1, (screen.right - screen.left).max(1));
+            let top = work.top + (work.bottom - work.top - height) / 2;
+            let left = match self.edge {
+                DockEdge::Left if self.auto_hide => screen.left,
+                DockEdge::Left => work.left,
+                DockEdge::Right if self.auto_hide => screen.right - width,
+                _ => work.right - width,
             };
-            if bounds != self.bounds {
-                SetWindowPos(
-                    self.hwnd,
-                    None,
-                    bounds.left,
-                    bounds.top,
-                    width,
-                    height,
-                    SWP_NOACTIVATE | SWP_NOZORDER,
-                )?;
-                self.bounds = bounds;
-                if let Some(appbar) = &self.appbar {
-                    SHAppBarMessage(ABM_WINDOWPOSCHANGED, &mut appbar.data());
-                }
+            RECT {
+                left,
+                top,
+                right: left + width,
+                bottom: top + height,
             }
+        } else {
+            let bottom = if self.auto_hide {
+                screen.bottom
+            } else {
+                work.bottom
+            };
+            let width = length.clamp(1, (work.right - work.left).max(1));
+            let height = depth.clamp(1, (bottom - screen.top).max(1));
+            let left = work.left + (work.right - work.left - width) / 2;
+            RECT {
+                left,
+                top: bottom - height,
+                right: left + width,
+                bottom,
+            }
+        };
+        if position_window(self.hwnd, bounds)?
+            && let Some(appbar) = &self.appbar
+        {
+            appbar.position_changed();
         }
+        self.monitor_handle = monitor;
+        self.bounds = bounds;
         Ok(())
     }
 
@@ -153,14 +158,52 @@ impl Placement {
         self.fullscreen_window != HWND::default()
     }
 
-    pub fn reveal_at(&self, point: POINT) -> bool {
-        // Use screen coordinates and an exclusive bottom bound so a monitor
-        // directly below this one cannot accidentally reveal the dock.
-        at_reveal_edge(self.bounds, point)
+    pub fn pointer_at_reveal_edge(&self) -> bool {
+        let mut point = POINT::default();
+        unsafe { GetCursorPos(&mut point) }.is_ok() && at_reveal_edge(self.bounds, self.edge, point)
     }
 
     pub fn show(&self) -> Result<()> {
         show_topmost(self.hwnd)
+    }
+}
+
+pub(crate) fn dpi_on_monitor(hwnd: HWND, monitor: HMONITOR, screen: RECT) -> Result<u32> {
+    unsafe {
+        // Windows can move a window independently during a topology change.
+        // Read its PMv2 DPI only after it actually belongs to the target display.
+        if MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) != monitor {
+            SetWindowPos(
+                hwnd,
+                None,
+                screen.left,
+                screen.top,
+                1,
+                1,
+                SWP_NOACTIVATE | SWP_NOZORDER,
+            )?;
+        }
+        Ok(GetDpiForWindow(hwnd))
+    }
+}
+
+pub(crate) fn position_window(hwnd: HWND, bounds: RECT) -> Result<bool> {
+    unsafe {
+        let mut current = RECT::default();
+        GetWindowRect(hwnd, &mut current)?;
+        if current == bounds {
+            return Ok(false);
+        }
+        SetWindowPos(
+            hwnd,
+            None,
+            bounds.left,
+            bounds.top,
+            (bounds.right - bounds.left).max(1),
+            (bounds.bottom - bounds.top).max(1),
+            SWP_NOACTIVATE | SWP_NOZORDER,
+        )?;
+        Ok(true)
     }
 }
 
@@ -178,11 +221,16 @@ pub(crate) fn show_topmost(hwnd: HWND) -> Result<()> {
     }
 }
 
-fn at_reveal_edge(bounds: RECT, point: POINT) -> bool {
+fn at_reveal_edge(bounds: RECT, edge: DockEdge, point: POINT) -> bool {
     point.x >= bounds.left
         && point.x < bounds.right
-        && point.y >= bounds.bottom - 3
+        && point.y >= bounds.top
         && point.y < bounds.bottom
+        && match edge {
+            DockEdge::Bottom => point.y >= bounds.bottom - REVEAL_EDGE_PX,
+            DockEdge::Left => point.x < bounds.left + REVEAL_EDGE_PX,
+            DockEdge::Right => point.x >= bounds.right - REVEAL_EDGE_PX,
+        }
 }
 
 fn transient_foreground(hwnd: HWND) -> bool {
@@ -376,20 +424,18 @@ impl AppBar {
         unsafe { SHAppBarMessage(ABM_WINDOWPOSCHANGED, &mut self.data()) };
     }
 
-    pub fn reserve(&mut self, monitor: RECT, height: i32) -> Result<RECT> {
+    pub fn reserve(&mut self, monitor: RECT, thickness: i32) -> Result<RECT> {
         let mut data = self.data();
         data.rc = monitor;
-        if self.edge == ABE_TOP {
-            data.rc.bottom = monitor.top + height;
-        } else {
-            data.rc.top = monitor.bottom - height;
-        }
+        let fit = |area: &mut RECT| match self.edge {
+            ABE_TOP => area.bottom = (area.top + thickness).min(monitor.bottom),
+            ABE_LEFT => area.right = (area.left + thickness).min(monitor.right),
+            ABE_RIGHT => area.left = (area.right - thickness).max(monitor.left),
+            _ => area.top = (area.bottom - thickness).max(monitor.top),
+        };
+        fit(&mut data.rc);
         unsafe { SHAppBarMessage(ABM_QUERYPOS, &mut data) };
-        if self.edge == ABE_TOP {
-            data.rc.bottom = (data.rc.top + height).min(monitor.bottom);
-        } else {
-            data.rc.top = (data.rc.bottom - height).max(monitor.top);
-        }
+        fit(&mut data.rc);
         // Explorer can recalculate rcWork while keeping our registered rectangle.
         // An unchanged cached position does not mean the reservation still exists.
         // Hidden appbars do not contribute to rcWork; wait until shown to repair
@@ -397,10 +443,11 @@ impl AppBar {
         let reservation_lost = if unsafe { IsWindowVisible(self.hwnd).as_bool() } {
             let display = unsafe { MonitorFromRect(&monitor, MONITOR_DEFAULTTONEAREST) };
             let work = monitor_info(display)?.monitorInfo.rcWork;
-            if self.edge == ABE_TOP {
-                work.top < data.rc.bottom
-            } else {
-                work.bottom > data.rc.top
+            match self.edge {
+                ABE_TOP => work.top < data.rc.bottom,
+                ABE_LEFT => work.left < data.rc.right,
+                ABE_RIGHT => work.right > data.rc.left,
+                _ => work.bottom > data.rc.top,
             }
         } else {
             false
@@ -464,12 +511,52 @@ mod tests {
             right: -400,
             bottom: -100,
         };
-        assert!(at_reveal_edge(bounds, POINT { x: -800, y: -101 }));
-        assert!(at_reveal_edge(bounds, POINT { x: -1200, y: -103 }));
-        assert!(!at_reveal_edge(bounds, POINT { x: -800, y: -100 }));
-        assert!(!at_reveal_edge(bounds, POINT { x: -800, y: -104 }));
-        assert!(!at_reveal_edge(bounds, POINT { x: -1201, y: -101 }));
-        assert!(!at_reveal_edge(bounds, POINT { x: -400, y: -101 }));
+        assert!(at_reveal_edge(
+            bounds,
+            DockEdge::Bottom,
+            POINT { x: -800, y: -101 }
+        ));
+        assert!(at_reveal_edge(
+            bounds,
+            DockEdge::Bottom,
+            POINT { x: -1200, y: -103 }
+        ));
+        assert!(!at_reveal_edge(
+            bounds,
+            DockEdge::Bottom,
+            POINT { x: -800, y: -100 }
+        ));
+        assert!(!at_reveal_edge(
+            bounds,
+            DockEdge::Bottom,
+            POINT { x: -800, y: -104 }
+        ));
+        assert!(!at_reveal_edge(
+            bounds,
+            DockEdge::Bottom,
+            POINT { x: -1201, y: -101 }
+        ));
+        assert!(!at_reveal_edge(
+            bounds,
+            DockEdge::Bottom,
+            POINT { x: -400, y: -101 }
+        ));
+        for (edge, inside, outside, beyond) in [
+            (DockEdge::Left, -1198, -1201, -1197),
+            (DockEdge::Right, -403, -400, -404),
+        ] {
+            assert!(at_reveal_edge(bounds, edge, POINT { x: inside, y: -150 }));
+            assert!(!at_reveal_edge(
+                bounds,
+                edge,
+                POINT {
+                    x: outside,
+                    y: -150
+                }
+            ));
+            assert!(!at_reveal_edge(bounds, edge, POINT { x: beyond, y: -150 }));
+            assert!(!at_reveal_edge(bounds, edge, POINT { x: inside, y: -100 }));
+        }
     }
 
     #[test]
@@ -545,10 +632,14 @@ mod tests {
         let mut bounds = RECT::default();
         unsafe { GetWindowRect(window.0, &mut bounds)? };
         assert_eq!(bounds.bottom, screen.bottom);
-        assert!(placement.reveal_at(POINT {
-            x: bounds.left,
-            y: screen.bottom - 1
-        }));
+        assert!(at_reveal_edge(
+            placement.bounds,
+            DockEdge::Bottom,
+            POINT {
+                x: bounds.left,
+                y: screen.bottom - 1
+            }
+        ));
         Ok(())
     }
 

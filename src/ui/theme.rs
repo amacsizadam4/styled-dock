@@ -93,6 +93,7 @@ pub fn settings(rgb: u32) -> u32 {
     match rgb {
         0xf7f8fb => 0x242528,
         0xeef1f6 => 0x202124,
+        0xe8edf5 => 0x1b1c20,
         0x1c2739 => 0xe8eefb,
         0x526078 => 0xbfc0c7,
         0xdbe1eb => 0x48494e,

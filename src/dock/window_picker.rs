@@ -16,6 +16,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Error, HSTRING, Result, w};
 
+use crate::config::DockEdge;
 use crate::popup::{self, Font, MENU_BORDER, MENU_SURFACE, rgb};
 use crate::watcher;
 
@@ -78,6 +79,7 @@ impl Picker {
     pub fn open(
         owner: HWND,
         anchor: POINT,
+        edge: DockEdge,
         target: &str,
         windows: &[HWND],
         mode: Mode,
@@ -102,12 +104,29 @@ impl Picker {
             }
             let selected = cards.iter().position(|card| card.active).unwrap_or(0);
             let monitor = MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST);
-            let work = crate::placement::monitor_info(monitor)?.monitorInfo.rcWork;
+            let mut work = crate::placement::monitor_info(monitor)?.monitorInfo.rcWork;
             let dpi = match GetDpiForWindow(owner) {
                 0 => 96,
                 dpi => dpi as i32,
             };
             let px = |dip| popup::scale(dip, dpi);
+            // Fit cards in the available inward space so a long row of
+            // thumbnails does not cover the dock which opened it.
+            match edge {
+                DockEdge::Left => {
+                    let left = work.left.max(anchor.x + px(8));
+                    if work.right - left >= px(100) {
+                        work.left = left;
+                    }
+                }
+                DockEdge::Right => {
+                    let right = work.right.min(anchor.x - px(8));
+                    if right - work.left >= px(100) {
+                        work.right = right;
+                    }
+                }
+                DockEdge::Bottom => {}
+            }
             let padding = px(10);
             let gap = px(8);
             let available_width = work.right - work.left - 2 * padding;
@@ -123,8 +142,13 @@ impl Picker {
                 px(112).min(work.bottom - work.top - 2 * padding - px(if paged { 76 } else { 45 }));
             let width = 2 * padding + columns as i32 * (card_width + gap) - gap;
             let height = 2 * padding + preview_height + px(if paged { 76 } else { 45 });
-            let x = (anchor.x - width / 2).clamp(work.left, work.right - width);
-            let y = (anchor.y - px(8) - height).clamp(work.top, work.bottom - height);
+            let (x, y) = match edge {
+                DockEdge::Bottom => (anchor.x - width / 2, anchor.y - px(8) - height),
+                DockEdge::Left => (anchor.x + px(8), anchor.y - height / 2),
+                DockEdge::Right => (anchor.x - px(8) - width, anchor.y - height / 2),
+            };
+            let x = x.clamp(work.left, work.right - width);
+            let y = y.clamp(work.top, work.bottom - height);
             let panel = Rc::new(Panel {
                 cards,
                 selected: Cell::new(selected),

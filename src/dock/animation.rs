@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use crate::config::Appearance;
 use crate::layout::{Bounds, Layout, Scene};
+use crate::placement::REVEAL_EDGE_PX;
 use crate::window::DockItem;
 
 #[derive(Default)]
@@ -156,8 +157,9 @@ impl Animation {
         let size = layout.icon_size();
         let gap = layout.gap();
         let mut moving = self.slide.zoom(if hidden { 1.0 } else { 0.0 }, dt);
-        let slide =
-            (layout.height - layout.panel_top() - 3.0).max(0.0) * self.slide.zoom.clamp(0.0, 1.0);
+        let reveal_edge = REVEAL_EDGE_PX as f32 / layout.scale;
+        let slide = (layout.height - layout.panel_top() - reveal_edge).max(0.0)
+            * self.slide.zoom.clamp(0.0, 1.0);
         let mut extra = 0.0;
         let mut icons = Vec::with_capacity(items.len());
         let mut scales = Vec::with_capacity(items.len());
@@ -251,7 +253,8 @@ impl Animation {
                     height: layout.panel_height(),
                 },
                 icons,
-            },
+            }
+            .to_client(layout),
             moving,
         )
     }
@@ -260,6 +263,41 @@ impl Animation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::DockEdge;
+    use crate::layout::DockSize;
+
+    #[test]
+    fn hidden_dock_leaves_three_physical_pixels_at_each_scale() {
+        let appearance = Appearance::default();
+        let dock = DockSize::new(appearance);
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            for edge in DockEdge::ALL {
+                let layout = Layout {
+                    width: 600.0 / scale,
+                    height: 300.0 / scale,
+                    scale,
+                    count: 1,
+                    divider: None,
+                    pixels: if edge.vertical() {
+                        (300, 600)
+                    } else {
+                        (600, 300)
+                    },
+                    dock,
+                    edge,
+                };
+                let (scene, _) =
+                    Animation::new(true, appearance).frame(layout, &[], None, None, true, None);
+                let panel = scene.panel.pixels(scale);
+                let strip = match edge {
+                    DockEdge::Bottom => 300 - panel.top,
+                    DockEdge::Left => panel.right,
+                    DockEdge::Right => 300 - panel.left,
+                };
+                assert_eq!(strip, 3, "{edge:?} at scale {scale}");
+            }
+        }
+    }
 
     #[test]
     fn reordered_icons_travel_and_settle_without_snapping() {

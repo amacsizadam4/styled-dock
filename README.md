@@ -1,6 +1,6 @@
 # Styled Dock
 
-A macOS-inspired dock for Windows. **v1.6.0**
+A macOS-inspired dock for Windows. **v1.7.0**
 
 Styled Dock combines an app dock with a small status bar for sound, Wi-Fi,
 battery, time, and other Windows controls.
@@ -20,6 +20,15 @@ Pin and switch between apps from the dock, reach recent downloads, and see syste
 Change the color mode, dock size, hover zoom, and background opacity.
 
 ![Styled Dock Appearance settings showing color mode, dock size, hover zoom, and opacity controls](docs/screenshots/appearance-settings.png)
+
+## Run the Windows release
+
+The release is built for Windows x64. Before running it on a fresh Windows
+installation, install the [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vc14/vc_redist.x64.exe).
+This provides `VCRUNTIME140.dll`, which Styled Dock needs to start.
+
+If you downloaded the portable ZIP, extract it first. Then run `styled-dock.exe`
+from the extracted folder or from wherever you saved the standalone executable.
 
 ## About this project
 
@@ -41,7 +50,7 @@ to be an expert to contribute.
 - First-time setup, English/Turkish UI, and optional Windows startup.
 - Optional Windows taskbar hiding, with quit and recovery controls.
 
-## Build and run
+## Build from source
 
 You'll need Windows, [Rust](https://www.rust-lang.org/tools/install), and the
 Visual Studio C++ Build Tools with the Windows SDK. Use Rust's MSVC toolchain.
@@ -60,7 +69,7 @@ locally to `%LOCALAPPDATA%\StyledDock\config.toml` on new installations. Existin
 Right-click the dock to open Settings; **General** contains language and Windows
 startup controls. Most changes use **Save and restart**.
 
-Windows taskbar hiding is off by default. If you enable it and need to recover:
+New setups reserve dock space and hide the Windows taskbar. To restore the Windows taskbar:
 
 ```powershell
 .\target\release\styled-dock.exe --restore-taskbar

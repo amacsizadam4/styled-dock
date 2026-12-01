@@ -463,6 +463,8 @@ impl Popup {
         };
         let y = if alignment.contains(TPM_BOTTOMALIGN) {
             point.y - height
+        } else if alignment.contains(TPM_VCENTERALIGN) {
+            point.y - height / 2
         } else {
             point.y
         };

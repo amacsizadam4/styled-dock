@@ -16,7 +16,6 @@ use windows::Win32::UI::Controls::{
     TTM_ADDTOOLW, TTM_NEWTOOLRECTW, TTM_UPDATETIPTEXTW, TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW,
     WM_MOUSELEAVE,
 };
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     HKL, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
 };
@@ -29,8 +28,11 @@ use crate::bar_status::{
     Audio, Battery, Connection, NetworkChanges, NetworkStatus, Power, PowerPlan, WM_AUDIO,
     WM_AUDIO_DEVICE, WM_NETWORK,
 };
+use crate::config;
 use crate::icons::Symbol;
-use crate::placement::{AppBar, WM_APPBAR, WM_REPOSITION, monitor_info};
+use crate::placement::{
+    AppBar, REVEAL_EDGE_PX, WM_APPBAR, WM_REPOSITION, dpi_on_monitor, monitor_info, position_window,
+};
 use crate::platform::input_layout::{self, Target as InputTarget};
 use crate::popup::{Popup, scale};
 use crate::system::{self, SystemAction};
@@ -59,6 +61,8 @@ pub struct TopBar {
     audio: Option<Audio>,
     monitor: HMONITOR,
     bounds: RECT,
+    auto_hide: bool,
+    allowed: bool,
     renderer: BarRenderer,
     dpi: i32,
     active: String,
@@ -85,7 +89,7 @@ impl TopBar {
         instance: HINSTANCE,
         monitor: HMONITOR,
         opacity: f32,
-        show_tray: bool,
+        settings: &config::TopBar,
     ) -> Result<Self> {
         let hwnd = unsafe {
             let class = WNDCLASSW {
@@ -131,6 +135,8 @@ impl TopBar {
             audio: None,
             monitor: HMONITOR::default(),
             bounds: RECT::default(),
+            auto_hide: settings.auto_hide,
+            allowed: false,
             renderer,
             dpi: 0,
             active: crate::i18n::text("Desktop").into(),
@@ -153,12 +159,14 @@ impl TopBar {
         };
         bar.init_input_tooltip(instance);
         bar.update(monitor)?;
-        bar.appbar = Some(AppBar::new(hwnd, ABE_TOP)?);
-        bar.update(monitor)?;
+        if !settings.auto_hide {
+            bar.appbar = Some(AppBar::new(hwnd, ABE_TOP)?);
+            bar.update(monitor)?;
+        }
         bar.power = Some(Power::new(hwnd));
         bar.network_changes = NetworkChanges::new(hwnd);
         bar.audio = Audio::new(hwnd).ok();
-        if show_tray {
+        if settings.show_tray {
             bar.tray = Some(crate::tray::Tray::new(instance, hwnd)?);
         }
         panels::refresh_radios(hwnd);
@@ -174,9 +182,15 @@ impl TopBar {
         self.hwnd
     }
 
-    pub fn focus_accessible(&mut self) {
+    pub fn focus_accessible(&mut self) -> Result<()> {
+        if !self.allowed {
+            return Ok(());
+        }
+        self.show(true)?;
+        self.paint()?;
         self.refresh_input();
         self.accessibility.focus_first();
+        Ok(())
     }
 
     pub fn set_opacity(&mut self, opacity: f32) {
@@ -189,11 +203,51 @@ impl TopBar {
     }
 
     pub fn set_visible(&mut self, visible: bool) -> Result<()> {
+        self.allowed = visible;
+        if visible && self.auto_hide {
+            return self.check_pointer();
+        }
+        self.show(visible)
+    }
+
+    pub fn check_pointer(&mut self) -> Result<()> {
+        if !self.auto_hide || !self.allowed {
+            return Ok(());
+        }
+        let visible = unsafe { IsWindowVisible(self.hwnd).as_bool() };
+        let mut point = POINT::default();
+        if unsafe { GetCursorPos(&mut point) }.is_err() {
+            return Ok(());
+        }
+        let bounds = self.bounds;
+        let bottom = if visible {
+            bounds.bottom
+        } else {
+            bounds.top + REVEAL_EDGE_PX
+        };
+        let inside = point.x >= bounds.left
+            && point.x < bounds.right
+            && point.y >= bounds.top
+            && point.y < bottom;
+        let focused =
+            unsafe { GetForegroundWindow() == self.hwnd } && self.accessibility.focused().is_some();
+        // Menus track in a nested loop. Pointer checks run only in the outer
+        // dock loop, so moving from the bar into one of its menus keeps it open.
+        self.show(inside || focused)
+    }
+
+    fn show(&mut self, visible: bool) -> Result<()> {
+        if visible == unsafe { IsWindowVisible(self.hwnd).as_bool() } {
+            return Ok(());
+        }
         if visible {
             crate::placement::show_topmost(self.hwnd)?;
             self.update(self.monitor)?;
         } else {
             let _ = unsafe { ShowWindow(self.hwnd, SW_HIDE) };
+            self.hovered = None;
+            self.tracking = false;
+            self.invalidate();
         }
         Ok(())
     }
@@ -233,51 +287,26 @@ impl TopBar {
             }
         };
         let screen = info.monitorInfo.rcMonitor;
-        unsafe {
-            if self.monitor != monitor {
-                SetWindowPos(
-                    self.hwnd,
-                    None,
-                    screen.left,
-                    screen.top,
-                    1,
-                    1,
-                    SWP_NOACTIVATE | SWP_NOZORDER,
-                )?;
-                self.monitor = monitor;
-                self.bounds = RECT::default();
+        let dpi = dpi_on_monitor(self.hwnd, monitor, screen)? as i32;
+        let height = scale(HEIGHT, dpi);
+        let bounds = if let Some(bar) = &mut self.appbar {
+            bar.reserve(screen, height)?
+        } else {
+            RECT {
+                bottom: screen.top + height,
+                ..screen
             }
-            let dpi = GetDpiForWindow(self.hwnd) as i32;
-            if self.dpi != dpi {
-                self.dpi = dpi;
-                self.invalidate();
-            }
-            let height = scale(HEIGHT, dpi);
-            let bounds = if let Some(bar) = &mut self.appbar {
-                bar.reserve(screen, height)?
-            } else {
-                RECT {
-                    bottom: screen.top + height,
-                    ..screen
-                }
-            };
-            if self.bounds != bounds {
-                SetWindowPos(
-                    self.hwnd,
-                    None,
-                    bounds.left,
-                    bounds.top,
-                    (bounds.right - bounds.left).max(1),
-                    (bounds.bottom - bounds.top).max(1),
-                    SWP_NOACTIVATE | SWP_NOZORDER,
-                )?;
-                self.bounds = bounds;
-                if let Some(bar) = &self.appbar {
-                    bar.position_changed();
-                }
-                self.invalidate();
-            }
+        };
+        let moved = position_window(self.hwnd, bounds)?;
+        if moved && let Some(bar) = &self.appbar {
+            bar.position_changed();
         }
+        if moved || self.dpi != dpi || self.bounds != bounds {
+            self.invalidate();
+        }
+        self.bounds = bounds;
+        self.dpi = dpi;
+        self.monitor = monitor;
         Ok(())
     }
 
@@ -1158,6 +1187,11 @@ impl TopBar {
     }
 
     pub fn keyboard_menu(&mut self) -> Result<Option<Action>> {
+        if !self.allowed {
+            return Ok(None);
+        }
+        self.show(true)?;
+        self.paint()?;
         self.quick_settings(self.bounds.right - self.bounds.left - scale(14, self.dpi))
     }
 
@@ -1432,7 +1466,7 @@ mod tests {
         let instance = unsafe { GetModuleHandleW(None)? }.into();
         let monitor = unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) };
         let foreground = unsafe { GetForegroundWindow() };
-        let mut bar = TopBar::new(instance, monitor, 0.36, false)?;
+        let mut bar = TopBar::new(instance, monitor, 0.36, &config::TopBar::default())?;
         bar.set_visible(true)?;
         bar.paint()?;
         assert!(

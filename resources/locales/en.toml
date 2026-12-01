@@ -134,7 +134,7 @@
 "Installed a&pps..." = "Installed a&pps..."
 "Language changes apply after saving and restarting the dock." = "Language changes apply after saving and restarting the dock."
 "Launch Again" = "Launch Again"
-"Launch at sign-in" = "Launch at sign-in"
+"Launch Styled Dock at sign-in" = "Launch Styled Dock at sign-in"
 "Layout" = "Layout"
 "Light" = "Light"
 "Light · change in dock settings" = "Light · change in dock settings"
@@ -300,6 +300,14 @@
 "Recent" = "Recent"
 "Tasks" = "Tasks"
 
+"Auto-hide top &bar" = "Auto-hide top &bar"
+"Bottom" = "Bottom"
+"Dock &edge" = "Dock &edge"
+"Dock &mode" = "Dock &mode"
+"Left" = "Left"
+"Right" = "Right"
+"Show &Task View" = "Show &Task View"
+
 # GitHub updates
 "Updates" = "Updates"
 "Manage automatic updates from GitHub." = "Manage automatic updates from GitHub."
@@ -310,6 +318,8 @@
 "Automatically checks, installs, and restarts on launch. Changes apply after saving." = "Automatically checks, installs, and restarts on launch. Changes apply after saving."
 "Updates are disabled in development builds." = "Updates are disabled in development builds."
 "Ready to check for updates." = "Ready to check for updates."
+"Installed version: {version}" = "Installed version: {version}"
+"Could not start the update checker." = "Could not start the update checker."
 "Checking for updates..." = "Checking for updates..."
 "Styled Dock is up to date." = "Styled Dock is up to date."
 "An update is available. Choose Update and restart." = "An update is available. Choose Update and restart."

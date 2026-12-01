@@ -11,7 +11,7 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, Result, w};
 
-use crate::config::{Appearance, Pin};
+use crate::config::{Appearance, DockEdge, Pin};
 use crate::popup::{self, Font};
 
 struct Entry {
@@ -223,14 +223,23 @@ impl Fan {
     }
 }
 
-pub fn show(owner: HWND, anchor: POINT, appearance: Appearance) -> Result<Option<Pin>> {
+pub fn show(
+    owner: HWND,
+    anchor: POINT,
+    edge: DockEdge,
+    appearance: Appearance,
+) -> Result<Option<Pin>> {
     let folder = crate::shell::folder_target("shell:Downloads")?;
     let monitor = unsafe { MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST) };
     let work = crate::placement::monitor_info(monitor)?.monitorInfo.rcWork;
     let dpi = unsafe { GetDpiForWindow(owner) } as i32;
     let row = popup::scale(54, dpi);
-    let limit = ((anchor.y.min(work.bottom) - work.top - popup::scale(16, dpi)) / row - 1)
-        .clamp(0, 7) as usize;
+    let bottom = if edge.vertical() {
+        work.bottom
+    } else {
+        anchor.y.min(work.bottom)
+    };
+    let limit = ((bottom - work.top - popup::scale(16, dpi)) / row - 1).clamp(0, 7) as usize;
     let paths = recent(std::path::Path::new(&folder), limit)
         .map_err(|error| windows::core::Error::new(E_FAIL, error.to_string()))?;
     let empty = paths.is_empty();
@@ -250,6 +259,11 @@ pub fn show(owner: HWND, anchor: POINT, appearance: Appearance) -> Result<Option
     }));
     let width = popup::scale(388, dpi).min(work.right - work.left);
     let height = (entries.len() as i32 * row + popup::scale(12, dpi)).min(work.bottom - work.top);
+    let (x, y) = match edge {
+        DockEdge::Bottom => (anchor.x - popup::scale(30, dpi), anchor.y - height),
+        DockEdge::Left => (anchor.x, anchor.y - height / 2),
+        DockEdge::Right => (anchor.x - width, anchor.y - height / 2),
+    };
     let fan = Fan {
         entries,
         font: Font::new(13, dpi, FW_MEDIUM),
@@ -287,8 +301,8 @@ pub fn show(owner: HWND, anchor: POINT, appearance: Appearance) -> Result<Option
             class.lpszClassName,
             &HSTRING::from(crate::i18n::text("Recent Downloads")),
             WS_POPUP,
-            (anchor.x - popup::scale(30, dpi)).clamp(work.left, work.right - width),
-            (anchor.y - height).clamp(work.top, work.bottom - height),
+            x.clamp(work.left, work.right - width),
+            y.clamp(work.top, work.bottom - height),
             width,
             height,
             Some(owner),
@@ -555,6 +569,7 @@ mod tests {
                     let choice = show(
                         owner,
                         POINT { x: 400, y: 650 },
+                        DockEdge::Bottom,
                         Appearance {
                             animation_speed_percent: speed,
                             ..Default::default()

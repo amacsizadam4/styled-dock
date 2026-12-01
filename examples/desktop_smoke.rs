@@ -12,7 +12,7 @@ use std::{
 };
 use windows::{
     Win32::{
-        Foundation::{FILETIME, HANDLE, HWND, LPARAM, RECT, WPARAM},
+        Foundation::{FILETIME, HANDLE, HWND, LPARAM, POINT, RECT, WPARAM},
         Graphics::Gdi::*,
         System::{
             ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
@@ -295,41 +295,105 @@ impl Drop for ForegroundWindow {
     }
 }
 
-fn check_placement(dock: HWND, pid: u32, mode: &str, topbar: bool) -> Result<()> {
+#[derive(Clone, Copy)]
+struct Variant {
+    mode: &'static str,
+    edge: &'static str,
+    topbar: bool,
+    topbar_auto_hide: bool,
+}
+
+impl Default for Variant {
+    fn default() -> Self {
+        Self {
+            mode: "floating",
+            edge: "bottom",
+            topbar: true,
+            topbar_auto_hide: false,
+        }
+    }
+}
+
+fn check_placement(dock: HWND, pid: u32, variant: Variant) -> Result<()> {
     let info = monitor(dock)?;
     let bounds = rect(dock)?;
     if bounds.left < info.rcMonitor.left
         || bounds.right > info.rcMonitor.right
         || bounds.bottom > info.rcMonitor.bottom
+        || bounds.top < info.rcMonitor.top
     {
         return Err("Dock left the selected display".into());
     }
-    if topbar {
-        let bar = find(w!("StyledDockTopBar"), pid).ok_or("Missing status bar")?;
-        if info.rcWork.top < rect(bar)?.bottom {
-            return Err("Status bar reservation was lost".into());
+    if variant.topbar {
+        let bar = rect(find(w!("StyledDockTopBar"), pid).ok_or("Missing status bar")?)?;
+        if variant.topbar_auto_hide && bar.top != info.rcMonitor.top {
+            return Err("Auto-hide top bar left the display edge".into());
+        }
+        if variant.topbar_auto_hide && info.rcWork.top >= bar.bottom {
+            return Err("Auto-hide top bar reserved work area".into());
+        }
+        if !variant.topbar_auto_hide && info.rcWork.top < bar.bottom {
+            return Err(format!(
+                "Status bar reservation was lost (work area top {}, bar bottom {})",
+                info.rcWork.top, bar.bottom
+            )
+            .into());
         }
     }
-    if mode == "reserve" && info.rcWork.bottom >= bounds.bottom {
+    let (outer, physical, reserved) = match variant.edge {
+        "left" => (
+            bounds.left,
+            info.rcMonitor.left,
+            info.rcWork.left > bounds.left,
+        ),
+        "right" => (
+            bounds.right,
+            info.rcMonitor.right,
+            info.rcWork.right < bounds.right,
+        ),
+        _ => (
+            bounds.bottom,
+            info.rcMonitor.bottom,
+            info.rcWork.bottom < bounds.bottom,
+        ),
+    };
+    if variant.mode == "reserve" && !reserved {
         return Err("Dock reservation was lost".into());
     }
-    if mode == "auto-hide" && bounds.bottom != info.rcMonitor.bottom {
+    if variant.mode == "auto-hide" && outer != physical {
         return Err("Reveal strip left the display edge".into());
     }
     Ok(())
 }
 
+fn wait_for_placement(phase: &str, dock: HWND, pid: u32, variant: Variant) -> Result<()> {
+    let mut last = Ok(());
+    wait(phase, || {
+        last = check_placement(dock, pid, variant);
+        last.is_ok()
+    })
+    .map_err(|timeout| match last {
+        Ok(()) => timeout,
+        Err(error) => format!("{phase}: {error}").into(),
+    })
+}
+
 fn scenario(
     exe: &Path,
     root: &Path,
-    mode: &str,
+    variant: Variant,
     crash: bool,
     hide_taskbar: bool,
-    topbar: bool,
     fullscreen: bool,
 ) -> Result<()> {
+    let Variant {
+        mode,
+        edge,
+        topbar,
+        topbar_auto_hide,
+    } = variant;
     let name = format!(
-        "{mode}-{}-topbar-{topbar}",
+        "{edge}-{mode}-{}-topbar-{topbar}-auto-{topbar_auto_hide}",
         if crash { "crash" } else { "quit" }
     );
     let cwd = root.join(&name);
@@ -337,7 +401,7 @@ fn scenario(
     fs::write(
         cwd.join("config.toml"),
         format!(
-            "pinned = []\n[general]\nsetup_completed = true\nlanguage = 'en'\n[placement]\nreserve_space = {}\nauto_hide = {}\nhide_on_fullscreen = true\nhide_taskbar = {hide_taskbar}\n[top_bar]\nenabled = {topbar}\nshow_tray = true\n",
+            "pinned = []\n[general]\nsetup_completed = true\nlanguage = 'en'\n[placement]\nedge = '{edge}'\nreserve_space = {}\nauto_hide = {}\nhide_on_fullscreen = true\nhide_taskbar = {hide_taskbar}\n[top_bar]\nenabled = {topbar}\nauto_hide = {topbar_auto_hide}\nshow_tray = true\n",
             mode == "reserve",
             mode == "auto-hide"
         ),
@@ -351,7 +415,7 @@ fn scenario(
     })?;
     let dock = find(w!("StyledDockWindow"), pid).unwrap();
     thread::sleep(Duration::from_millis(500));
-    check_placement(dock, pid, mode, topbar)?;
+    check_placement(dock, pid, variant).map_err(|error| format!("{name} startup: {error}"))?;
     if hide_taskbar {
         wait("taskbar hiding", || !unsafe {
             IsWindowVisible(shell.taskbar).as_bool()
@@ -367,8 +431,14 @@ fn scenario(
         unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
         0,
     )?;
+    // Explorer applies work-area updates asynchronously after re-registration.
     thread::sleep(Duration::from_millis(500));
-    check_placement(dock, pid, mode, topbar)?;
+    wait_for_placement(
+        &format!("{name} after desktop notifications"),
+        dock,
+        pid,
+        variant,
+    )?;
     let mut duplicate = Running::command(exe, &cwd, &[])?;
     duplicate.successful_exit()?;
     if find(w!("StyledDockWindow"), pid) != Some(dock) {
@@ -383,8 +453,26 @@ fn scenario(
         }
     }
     wait("settings close", || settings(pid).is_empty())?;
+    let screen = monitor(dock)?.rcMonitor;
+    let mut old_pointer = POINT::default();
+    unsafe { GetCursorPos(&mut old_pointer)? };
+    let _pointer = topbar_auto_hide.then_some(RestorePointer(old_pointer));
+    let edge_x = (screen.left + screen.right) / 2;
+    let middle_y = (screen.top + screen.bottom) / 2;
+    let top_edge = || unsafe { SetCursorPos(edge_x, screen.top) };
+    let leave_top = || unsafe { SetCursorPos(edge_x, middle_y) };
+    if topbar_auto_hide {
+        let bar = find(w!("StyledDockTopBar"), pid).ok_or("Missing auto-hide top bar")?;
+        leave_top()?;
+        wait("top bar hides after pointer leaves", || !unsafe {
+            IsWindowVisible(bar).as_bool()
+        })?;
+        top_edge()?;
+        wait("top edge reveals the bar", || unsafe {
+            IsWindowVisible(bar).as_bool()
+        })?;
+    }
     if fullscreen {
-        let screen = monitor(dock)?.rcMonitor;
         let window = ForegroundWindow::new(
             screen,
             WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
@@ -403,6 +491,11 @@ fn scenario(
             IsWindowVisible(dock).as_bool() && bar.is_none_or(|bar| IsWindowVisible(bar).as_bool())
         };
         wait("fullscreen hides dock and status bar", bars_hidden)?;
+        // Leave the pointer at the trigger through fullscreen and verify that
+        // the notification overlay cannot expose either bar.
+        if topbar_auto_hide {
+            top_edge()?;
+        }
         let popup = RECT {
             left: screen.right - 340,
             top: screen.bottom - 170,
@@ -457,7 +550,16 @@ fn scenario(
         }
         wait("fullscreen exit restores dock and status bar", bars_visible)?;
         drop(window);
-        check_placement(dock, pid, mode, topbar)?;
+        // The HWNDs can be visible before Explorer applies their reservations.
+        // Check the final work area as well as the window visibility.
+        wait_for_placement(&format!("{name} after fullscreen exit"), dock, pid, variant)?;
+    }
+    if topbar_auto_hide {
+        let bar = find(w!("StyledDockTopBar"), pid).ok_or("Missing auto-hide top bar")?;
+        leave_top()?;
+        wait("top bar hides after fullscreen recovery", || !unsafe {
+            IsWindowVisible(bar).as_bool()
+        })?;
     }
     thread::sleep(Duration::from_millis(500));
     let before = cpu_time(&app.0)?;
@@ -491,6 +593,13 @@ fn scenario(
     Ok(())
 }
 
+struct RestorePointer(POINT);
+impl Drop for RestorePointer {
+    fn drop(&mut self) {
+        let _ = unsafe { SetCursorPos(self.0.x, self.0.y) };
+    }
+}
+
 fn main() -> Result<()> {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -519,12 +628,59 @@ fn main() -> Result<()> {
     );
     for mode in ["floating", "reserve", "auto-hide"] {
         for crash in [false, true] {
-            scenario(&exe, &root, mode, crash, hide, true, fullscreen)?;
+            scenario(
+                &exe,
+                &root,
+                Variant {
+                    mode,
+                    ..Variant::default()
+                },
+                crash,
+                hide,
+                fullscreen,
+            )?;
         }
     }
-    scenario(&exe, &root, "floating", false, false, false, fullscreen)?;
+    scenario(
+        &exe,
+        &root,
+        Variant {
+            topbar: false,
+            ..Variant::default()
+        },
+        false,
+        false,
+        fullscreen,
+    )?;
+    for edge in ["left", "right"] {
+        for mode in ["floating", "reserve", "auto-hide"] {
+            scenario(
+                &exe,
+                &root,
+                Variant {
+                    mode,
+                    edge,
+                    ..Variant::default()
+                },
+                false,
+                hide,
+                fullscreen,
+            )?;
+        }
+    }
+    scenario(
+        &exe,
+        &root,
+        Variant {
+            topbar_auto_hide: true,
+            ..Variant::default()
+        },
+        false,
+        hide,
+        fullscreen,
+    )?;
     println!(
-        "PASS all 7 scenarios. Real sleep, Explorer restart, display reconnect, and mouse gestures remain manual checks."
+        "PASS all 14 scenarios. Real sleep, Explorer restart, display reconnect, and mouse gestures remain manual checks."
     );
     Ok(())
 }

@@ -99,7 +99,9 @@ capture the affected region at native scale, and use a full desktop capture
 when checking monitor placement, clipping, or the taskbar relationship.
 
 Use Smoke for placement, fullscreen, taskbar, and lifecycle changes. It builds
-the debug dock and the diagnostic, then runs the seven-scenario matrix.
+the debug dock and the diagnostic, then runs 14 scenarios. These cover the
+original bottom dock cases, Left and Right in all three dock modes, and
+pointer-triggered top-bar auto-hide without a work-area reservation.
 `-Fullscreen` adds fullscreen transitions. Add `-Taskbar` to exercise actual
 taskbar hiding on a disposable desktop. The matrix covers opening Settings
 and leaves the live window picker to targeted checks.

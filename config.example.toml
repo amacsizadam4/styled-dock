@@ -12,19 +12,21 @@ setup_completed = false
 [placement]
 # Use "primary", "cursor" (at startup), or a device name such as '\\.\DISPLAY2'.
 monitor = "primary"
-# Reserve the dock band for maximized windows. Leave off when using auto_hide.
-reserve_space = false
-# Move the pointer to the bottom edge of the monitor to reveal the dock.
+edge = "bottom" # "bottom", "left", or "right"
+# Reserve the dock band for maximized windows. Turn off when using auto_hide.
+reserve_space = true
+# Move the pointer to the selected edge of the monitor to reveal the dock.
 auto_hide = false
 hide_on_fullscreen = true
 # Hide Explorer's taskbars while Styled Dock is running. A watchdog restores them.
 # Temporarily releases its reserved space and restores your auto-hide setting on exit.
-hide_taskbar = false
+hide_taskbar = true
 
 [dock]
-# Fixed shortcuts that open Windows Start, Windows Search, and recent downloads.
+# Shortcuts for Windows Start, Search, Task View, and recent downloads.
 show_start = true
 show_search = true
+show_task_view = true
 show_downloads = true
 # Positions count ordinary items before each shortcut; drag to change these.
 start_position = 0
@@ -34,8 +36,10 @@ search_first = false
 [top_bar]
 # Share the dock's display and reserve a band at its top edge.
 enabled = true
+# Reveal at the top edge without reserving work area.
+auto_hide = false
 # Mirror app notification icons in the top bar (experimental Windows shell integration).
-show_tray = false
+show_tray = true
 
 [appearance]
 theme = "auto" # auto follows Windows app mode; light or dark overrides it

@@ -14,7 +14,15 @@ New installations save to `%LOCALAPPDATA%\StyledDock\config.toml`. A `config.tom
 in the working directory takes priority, followed by one beside the executable,
 then the local user file. You can copy `config.example.toml` to either portable
 location. Relative paths resolve beside the selected config file. The Settings
-footer shows that file's location. Windows taskbar hiding is off by default.
+footer shows that file's location. New setups default to **Reserve space**, hide
+the Windows taskbar, and show app tray icons in the top bar. Change these options
+in **Settings → Display**.
+
+Use **Dock edge** to place the dock at the bottom, left, or right of the selected
+display. The side docks stack icons vertically and open labels and menus toward
+the center of the display. **Auto-hide** mode reveals the dock at its selected
+edge. **Auto-hide top bar** reveals the top bar at the top of that same display
+and releases its work-area reservation. The bar stays open while you use its menus.
 
 Settings → General lets you change language and **Start automatically when I sign
 in to Windows**. Language previews immediately in Settings; **Save and restart**
@@ -55,13 +63,16 @@ executable in its final location before enabling startup; re-enable it if you mo
 See [the phase-3 guide](usability-accessibility.md) for accessibility behavior and
 the remaining validation limits.
 
-- Start and Search appear at the far left by default. Drag either to any slot;
-  their positions save with the app order. Hiding a shortcut retains its position.
+- Start, Search, and Task View appear at the start of the dock by default. Drag
+  Start or Search to save their positions with the app order. Click Task View to
+  open the Windows window and desktop switcher. Turn these buttons on or off in
+  **Settings → Shortcuts**.
 - Click an app to activate/minimize it. Right-click to select an individual window,
   launch another instance, pin/unpin, or close its windows gracefully.
-- Right-click the dock for Settings, Task View, Show desktop, launch-at-sign-in,
-  or Quit. Quitting restores the taskbar watchdog's
-  saved state. The restore-and-quit action also exits the dock.
+- Right-click the dock for Settings, Task View, Show desktop, or Quit. Right-click
+  an empty part of the dock to find **Launch Styled Dock at sign-in**. Quitting
+  restores the taskbar watchdog's saved state. The restore-and-quit action also
+  exits the dock.
 - Ctrl+Alt+D opens the app menu; Ctrl+Alt+S opens Quick Settings. Use arrows,
   Tab, Enter, and Escape within menus. Shortcuts already claimed by another app
   are left alone. These are additional dock shortcuts; native Win+number still

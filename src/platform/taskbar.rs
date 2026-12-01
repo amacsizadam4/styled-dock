@@ -4,6 +4,9 @@ use std::process::{Child, Command};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::{
+    HMONITOR, MONITOR_DEFAULTTONULL, MonitorFromPoint, MonitorFromWindow,
+};
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Shell::{
     ABM_GETSTATE, ABM_SETSTATE, ABS_AUTOHIDE, APPBARDATA, SHAppBarMessage,
@@ -166,22 +169,15 @@ impl HiddenTaskbars {
         reconcile_hidden(
             &mut self.windows,
             taskbar_pid,
-            |hwnd| {
-                target.is_none_or(|target| unsafe {
-                    windows::Win32::Graphics::Gdi::MonitorFromWindow(
-                        hwnd,
-                        windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST,
-                    ) == target
-                })
-            },
+            |hwnd| target.is_none_or(|target| taskbar_monitor(hwnd) == target),
             |hwnd| {
                 let _ = unsafe { ShowWindowAsync(hwnd, SW_SHOWNA) };
             },
         );
         for (hwnd, pid) in taskbars() {
-            if self.monitor.as_ref().is_some_and(|name| unsafe {
-                windows::Win32::Graphics::Gdi::MonitorFromWindow(hwnd, windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST)
-            } != crate::placement::select_monitor(name)) { continue; }
+            if target.is_some_and(|target| taskbar_monitor(hwnd) != target) {
+                continue;
+            }
             if unsafe {
                 IsWindowVisible(hwnd).as_bool() && ShowWindowAsync(hwnd, SW_HIDE).as_bool()
             } && !self.windows.contains(&(hwnd, pid))
@@ -234,6 +230,37 @@ fn primary_taskbar() -> Option<HWND> {
         let len = unsafe { GetClassNameW(hwnd, &mut class) } as usize;
         (String::from_utf16_lossy(&class[..len]) == "Shell_TrayWnd").then_some(hwnd)
     })
+}
+
+fn taskbar_monitor(hwnd: HWND) -> HMONITOR {
+    let mut class = [0u16; 32];
+    let len = unsafe { GetClassNameW(hwnd, &mut class) } as usize;
+    if class[..len]
+        .iter()
+        .copied()
+        .eq("Shell_TrayWnd".encode_utf16())
+    {
+        return crate::placement::select_monitor("primary");
+    }
+    // An auto-hidden bottom taskbar can spend most of its window on a display
+    // immediately below its own. Use the exposed sliver in that arrangement.
+    let mut bounds = RECT::default();
+    if unsafe { GetWindowRect(hwnd, &mut bounds) }.is_ok()
+        && bounds.right - bounds.left > bounds.bottom - bounds.top
+    {
+        let point = POINT {
+            x: bounds.left + (bounds.right - bounds.left) / 2,
+            y: bounds.top,
+        };
+        let monitor = unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONULL) };
+        if let Ok(info) = crate::placement::monitor_info(monitor) {
+            let bottom = info.monitorInfo.rcMonitor.bottom;
+            if bounds.bottom > bottom && bottom - bounds.top <= 3 {
+                return monitor;
+            }
+        }
+    }
+    unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) }
 }
 
 fn taskbar_state(hwnd: HWND) -> usize {

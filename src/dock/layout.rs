@@ -3,9 +3,9 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 use windows::core::Result;
 
-use crate::config::Appearance;
+use crate::config::{Appearance, DockEdge};
 
-pub const BOTTOM_GAP: f32 = 12.0;
+pub const PANEL_INSET: f32 = 6.0;
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct DockSize {
@@ -40,8 +40,8 @@ impl DockSize {
         (self.icon * 2.0 + 8.0) * (self.zoom / 0.68).max(1.0) * self.factor
     }
 
-    pub fn headroom(self) -> f32 {
-        (self.icon * self.zoom + 16.0) * self.factor + 58.0
+    pub fn headroom(self, edge: DockEdge) -> f32 {
+        (self.icon * self.zoom + 16.0) * self.factor + if edge.vertical() { 234.0 } else { 58.0 }
     }
 
     pub fn radius(self) -> f32 {
@@ -51,6 +51,8 @@ impl DockSize {
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct Layout {
+    // Animation uses a bottom-facing coordinate system. The long axis runs
+    // from start to end and the cross axis runs from the interior to the edge.
     pub width: f32,
     pub height: f32,
     pub scale: f32,
@@ -58,23 +60,55 @@ pub struct Layout {
     pub divider: Option<usize>,
     pub pixels: (u32, u32),
     pub dock: DockSize,
+    pub edge: DockEdge,
 }
 
 impl Layout {
-    pub fn for_window(hwnd: HWND, count: usize, dock: DockSize) -> Result<Self> {
+    pub fn for_window(hwnd: HWND, count: usize, dock: DockSize, edge: DockEdge) -> Result<Self> {
         let mut rect = RECT::default();
         unsafe { GetClientRect(hwnd, &mut rect)? };
         let scale = unsafe { GetDpiForWindow(hwnd) } as f32 / 96.0;
         let pixels = (rect.right as u32, rect.bottom as u32);
+        let (width, height) = if edge.vertical() {
+            (pixels.1, pixels.0)
+        } else {
+            pixels
+        };
         Ok(Self {
-            width: pixels.0 as f32 / scale,
-            height: pixels.1 as f32 / scale,
+            width: width as f32 / scale,
+            height: height as f32 / scale,
             scale,
             count,
             divider: None,
             pixels,
             dock,
+            edge,
         })
+    }
+
+    pub fn axis(self, point: POINT) -> f32 {
+        (if self.edge.vertical() {
+            point.y
+        } else {
+            point.x
+        }) as f32
+            / self.scale
+    }
+
+    pub fn client_bounds(self, bounds: Bounds) -> Bounds {
+        match self.edge {
+            DockEdge::Bottom => bounds,
+            DockEdge::Left | DockEdge::Right => Bounds {
+                x: if self.edge == DockEdge::Left {
+                    self.height - bounds.y - bounds.height
+                } else {
+                    bounds.y
+                },
+                y: bounds.x,
+                width: bounds.height,
+                height: bounds.width,
+            },
+        }
     }
 
     pub fn icon(self, index: usize) -> (f32, f32, f32) {
@@ -96,11 +130,11 @@ impl Layout {
     }
 
     pub fn panel_height(self) -> f32 {
-        (self.height - BOTTOM_GAP).clamp(1.0, self.dock.panel_height())
+        (self.height - PANEL_INSET).clamp(1.0, self.dock.panel_height())
     }
 
     pub fn panel_top(self) -> f32 {
-        (self.height - self.panel_height() - BOTTOM_GAP).max(0.0)
+        (self.height - self.panel_height() - PANEL_INSET).max(0.0)
     }
 
     pub fn base_width(self) -> f32 {
@@ -139,6 +173,24 @@ pub struct Bounds {
 }
 
 impl Bounds {
+    pub fn inward_anchor(self, edge: DockEdge, scale: f32) -> POINT {
+        let rect = self.pixels(scale);
+        match edge {
+            DockEdge::Bottom => POINT {
+                x: (rect.left + rect.right) / 2,
+                y: rect.top,
+            },
+            DockEdge::Left => POINT {
+                x: rect.right,
+                y: (rect.top + rect.bottom) / 2,
+            },
+            DockEdge::Right => POINT {
+                x: rect.left,
+                y: (rect.top + rect.bottom) / 2,
+            },
+        }
+    }
+
     pub fn pixels(self, scale: f32) -> RECT {
         let px = |dip: f32| (dip * scale).round() as i32;
         RECT {
@@ -156,8 +208,53 @@ pub struct Scene {
 }
 
 impl Scene {
+    pub fn inward_anchor(&self, layout: Layout, index: usize) -> POINT {
+        let mut anchor = self.icons[index].inward_anchor(layout.edge, layout.scale);
+        let panel = self.panel.inward_anchor(layout.edge, layout.scale);
+        match layout.edge {
+            DockEdge::Bottom => {}
+            DockEdge::Left => anchor.x = anchor.x.max(panel.x),
+            DockEdge::Right => anchor.x = anchor.x.min(panel.x),
+        }
+        anchor
+    }
+
+    pub fn to_client(self, layout: Layout) -> Self {
+        Self {
+            panel: layout.client_bounds(self.panel),
+            icons: self
+                .icons
+                .into_iter()
+                .map(|icon| layout.client_bounds(icon))
+                .collect(),
+        }
+    }
+
     pub fn overlay(&self, layout: Layout, index: usize) -> Bounds {
         let icon = self.icons[index];
+        if layout.edge.vertical() {
+            let inner = match layout.edge {
+                DockEdge::Left => (self.panel.x + self.panel.width).max(icon.x + icon.width),
+                _ => self.panel.x.min(icon.x),
+            };
+            let room = if layout.edge == DockEdge::Left {
+                layout.height - inner
+            } else {
+                inner
+            };
+            let width = (room - 7.0).clamp(1.0, 222.0);
+            let height = layout.width.min(49.0);
+            return Bounds {
+                x: if layout.edge == DockEdge::Left {
+                    inner + 7.0
+                } else {
+                    (inner - width - 7.0).max(0.0)
+                },
+                y: (icon.y + (icon.height - height) / 2.0).clamp(0.0, layout.width - height),
+                width,
+                height,
+            };
+        }
         let width = (layout.width - 12.0).clamp(1.0, 222.0);
         Bounds {
             x: (icon.x + (icon.width - width) / 2.0).clamp(0.0, (layout.width - width).max(0.0)),
@@ -177,7 +274,7 @@ impl Scene {
         })
     }
 
-    pub fn insertion(&self, point: POINT, scale: f32) -> Option<(usize, f32)> {
+    pub fn insertion(&self, point: POINT, scale: f32, vertical: bool) -> Option<(usize, f32)> {
         let first = self.icons.first()?;
         let last = self.icons.last()?;
         let x = point.x as f32 / scale;
@@ -189,16 +286,25 @@ impl Scene {
         if !inside_panel && self.hit(point, scale).is_none() {
             return None;
         }
+        let start = |bounds: Bounds| if vertical { bounds.y } else { bounds.x };
+        let end = |bounds: Bounds| {
+            start(bounds)
+                + if vertical {
+                    bounds.height
+                } else {
+                    bounds.width
+                }
+        };
+        let position = if vertical { y } else { x };
         let slot = self
             .icons
-            .partition_point(|icon| x >= icon.x + icon.width / 2.0);
+            .partition_point(|icon| position >= (start(*icon) + end(*icon)) / 2.0);
         let marker = if slot == 0 {
-            (self.panel.x + first.x) / 2.0
+            (start(self.panel) + start(*first)) / 2.0
         } else if slot == self.icons.len() {
-            (last.x + last.width + self.panel.x + self.panel.width) / 2.0
+            (end(*last) + end(self.panel)) / 2.0
         } else {
-            let left = self.icons[slot - 1];
-            (left.x + left.width + self.icons[slot].x) / 2.0
+            (end(self.icons[slot - 1]) + start(self.icons[slot])) / 2.0
         };
         Some((slot, marker))
     }

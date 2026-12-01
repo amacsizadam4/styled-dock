@@ -12,6 +12,7 @@ use windows::Win32::Graphics::Dxgi::*;
 use windows::core::{Interface, Result, w};
 use windows_numerics::Vector2;
 
+use crate::config::DockEdge;
 use crate::layout::{Layout, Scene};
 use crate::shell::Icon;
 
@@ -232,15 +233,13 @@ impl Renderer {
             }
             if let Some(x) = marker {
                 self.brush.SetColor(&color(0xbad7ff, 1.0));
-                self.surface.context.FillRectangle(
-                    &rect(
-                        x - 1.0,
-                        scene.panel.y + 10.0,
-                        2.0,
-                        scene.panel.height - 20.0,
-                    ),
-                    &self.brush,
-                );
+                let panel = scene.panel;
+                let marker = if layout.edge.vertical() {
+                    rect(panel.x + 10.0, x - 1.0, panel.width - 20.0, 2.0)
+                } else {
+                    rect(x - 1.0, panel.y + 10.0, 2.0, panel.height - 20.0)
+                };
+                self.surface.context.FillRectangle(&marker, &self.brush);
             }
         }
         let overlay_result = hover.map_or(Ok(()), |(index, detail)| {
@@ -290,20 +289,41 @@ impl Renderer {
             {
                 let left = scene.icons[index - 1];
                 let right = scene.icons[index];
-                let x = (((left.x + left.width + right.x) / 2.0) * layout.scale).floor()
-                    / layout.scale
-                    + 0.5 / layout.scale;
+                let axis = if layout.edge.vertical() {
+                    (left.y + left.height + right.y) / 2.0
+                } else {
+                    (left.x + left.width + right.x) / 2.0
+                };
+                let axis = (axis * layout.scale).floor() / layout.scale + 0.5 / layout.scale;
+                let panel = scene.panel;
+                let (start, end) = if layout.edge.vertical() {
+                    (
+                        Vector2 {
+                            X: panel.x + 14.0,
+                            Y: axis,
+                        },
+                        Vector2 {
+                            X: panel.x + panel.width - 14.0,
+                            Y: axis,
+                        },
+                    )
+                } else {
+                    (
+                        Vector2 {
+                            X: axis,
+                            Y: panel.y + 14.0,
+                        },
+                        Vector2 {
+                            X: axis,
+                            Y: panel.y + panel.height - 14.0,
+                        },
+                    )
+                };
                 unsafe {
                     self.brush.SetColor(&color(0xe3edf9, 0.52));
                     self.surface.context.DrawLine(
-                        Vector2 {
-                            X: x,
-                            Y: scene.panel.y + 14.0,
-                        },
-                        Vector2 {
-                            X: x,
-                            Y: scene.panel.y + scene.panel.height - 14.0,
-                        },
+                        start,
+                        end,
                         &self.brush,
                         1.0 / layout.scale,
                         None,
@@ -347,6 +367,31 @@ impl Renderer {
                     size * 0.84,
                     size * 0.055,
                 );
+            } else if item.pin.target == "dock:TaskView" {
+                unsafe {
+                    self.brush.SetColor(&color(0x8796b1, 1.0));
+                    self.surface.context.DrawRectangle(
+                        &rect(
+                            left + size * 0.36,
+                            top + size * 0.23,
+                            size * 0.48,
+                            size * 0.4,
+                        ),
+                        &self.brush,
+                        size * 0.045,
+                        None,
+                    );
+                    self.brush.SetColor(&color(0xdcecff, 1.0));
+                    self.surface.context.FillRectangle(
+                        &rect(
+                            left + size * 0.16,
+                            top + size * 0.38,
+                            size * 0.48,
+                            size * 0.4,
+                        ),
+                        &self.brush,
+                    );
+                }
             } else if let Some(icon) = self.icons.get(&item.pin.target) {
                 unsafe {
                     let pixels = icon.GetPixelSize();
@@ -390,9 +435,19 @@ impl Renderer {
                         .iter()
                         .any(|&window| crate::watcher::attention(window));
                 let dot = D2D1_ELLIPSE {
-                    point: windows_numerics::Vector2 {
-                        X: left + size / 2.0,
-                        Y: scene.panel.y + scene.panel.height - 7.0,
+                    point: match layout.edge {
+                        DockEdge::Bottom => Vector2 {
+                            X: left + size / 2.0,
+                            Y: scene.panel.y + scene.panel.height - 7.0,
+                        },
+                        DockEdge::Left => Vector2 {
+                            X: scene.panel.x + 7.0,
+                            Y: top + size / 2.0,
+                        },
+                        DockEdge::Right => Vector2 {
+                            X: scene.panel.x + scene.panel.width - 7.0,
+                            Y: top + size / 2.0,
+                        },
                     },
                     radiusX: 2.0,
                     radiusY: 2.0,

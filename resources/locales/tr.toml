@@ -125,7 +125,7 @@
 "Installed a&pps..." = "Yüklü u&ygulamalar..."
 "Language changes apply after saving and restarting the dock." = "Dil değişiklikleri kaydedilip dock yeniden başlatıldığında uygulanır."
 "Launch Again" = "Yeniden Başlat"
-"Launch at sign-in" = "Oturum açıldığında başlat"
+"Launch Styled Dock at sign-in" = "Oturum açıldığında Styled Dock’u başlat"
 "Layout" = "Yerleşim"
 "Light" = "Açık"
 "Light · change in dock settings" = "Açık · dock ayarlarından değiştirin"
@@ -300,6 +300,14 @@
 "Recent" = "Son kullanılanlar"
 "Tasks" = "Görevler"
 
+"Auto-hide top &bar" = "Üst çubuğu otomatik &gizle"
+"Bottom" = "Alt"
+"Dock &edge" = "Dock &kenarı"
+"Dock &mode" = "Dock &modu"
+"Left" = "Sol"
+"Right" = "Sağ"
+"Show &Task View" = "&Görev Görünümü'nü göster"
+
 # GitHub updates
 "Updates" = "Güncellemeler"
 "Manage automatic updates from GitHub." = "GitHub üzerinden otomatik güncellemeleri yönetin."
@@ -310,6 +318,8 @@
 "Automatically checks, installs, and restarts on launch. Changes apply after saving." = "Açılışta otomatik denetler, yükler ve yeniden başlatır. Değişiklikler kaydedilince uygulanır."
 "Updates are disabled in development builds." = "Geliştirme derlemelerinde güncellemeler devre dışıdır."
 "Ready to check for updates." = "Güncellemeleri denetlemeye hazır."
+"Installed version: {version}" = "Yüklü sürüm: {version}"
+"Could not start the update checker." = "Güncelleme denetimi başlatılamadı."
 "Checking for updates..." = "Güncellemeler denetleniyor..."
 "Styled Dock is up to date." = "Styled Dock güncel."
 "An update is available. Choose Update and restart." = "Güncelleme var. Güncelle ve yeniden başlat seçeneğini kullanın."

@@ -24,7 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Error, HSTRING, Result, w};
 
 use crate::animation::{Activation, Animation};
-use crate::config::{self, Pin, Source};
+use crate::config::{self, DockEdge, Pin, Source};
 use crate::layout::{Bounds, DockSize, Layout, Scene};
 use crate::placement::{
     Placement, WM_APPBAR, WM_DESKTOP_RESUMED, WM_FULLSCREEN_CHECK, WM_REPOSITION, WM_SHELL_RESTART,
@@ -147,12 +147,16 @@ pub(crate) struct DockItem {
 
 impl DockItem {
     fn movable(&self) -> bool {
-        !self.utility() || dock_system_action(&self.pin.target).is_some()
+        !self.utility() || matches!(self.pin.target.as_str(), "dock:Start" | "dock:Search")
     }
     pub(crate) fn utility(&self) -> bool {
         matches!(
             self.pin.target.as_str(),
-            "dock:Start" | "dock:Search" | "shell:Downloads" | "shell:RecycleBinFolder"
+            "dock:Start"
+                | "dock:Search"
+                | "dock:TaskView"
+                | "shell:Downloads"
+                | "shell:RecycleBinFolder"
         )
     }
 }
@@ -194,8 +198,9 @@ impl Press {
                     }
                 })
                 .collect(),
-        };
-        let (slot, marker) = slots.insertion(point, layout.scale)?;
+        }
+        .to_client(layout);
+        let (slot, marker) = slots.insertion(point, layout.scale, layout.edge.vertical())?;
         let to = slot - usize::from(slot > self.index);
         if dock_system_action(&items[self.index].pin.target).is_some() {
             return Some((to, false, marker));
@@ -220,7 +225,7 @@ impl Press {
                 .unwrap_or_else(|| items.iter().rposition(|item| item.pinned).unwrap_or(0) + 1);
             layout.icon(first_unpinned).0 - (layout.gap() + layout.divider_space()) / 2.0
         };
-        let pin = items[self.index].pinned || (point.x as f32 / layout.scale) < boundary;
+        let pin = items[self.index].pinned || layout.axis(point) < boundary;
         if pin && !items[self.index].pinned && pinned >= config::MAX_PINS {
             return None;
         }
@@ -234,7 +239,7 @@ impl Press {
 
     #[cfg(test)]
     fn drop_target(&self, scene: &Scene, point: POINT, scale: f32) -> Option<(usize, f32)> {
-        let (slot, marker) = scene.insertion(point, scale)?;
+        let (slot, marker) = scene.insertion(point, scale, false)?;
         let destination = slot - usize::from(slot > self.index);
         (destination != self.index).then_some((destination, marker))
     }
@@ -244,6 +249,7 @@ fn dock_system_action(target: &str) -> Option<crate::system::SystemAction> {
     match target {
         "dock:Start" => Some(crate::system::SystemAction::Start),
         "dock:Search" => Some(crate::system::SystemAction::Search),
+        "dock:TaskView" => Some(crate::system::SystemAction::TaskView),
         _ => None,
     }
 }
@@ -347,6 +353,13 @@ fn dock_items(
             dock.show_search,
             dock.search_position,
             usize::from(!dock.search_first),
+        ),
+        (
+            crate::i18n::text("Task View"),
+            "dock:TaskView",
+            dock.show_task_view,
+            0,
+            2,
         ),
     ];
     shortcuts.sort_by_key(|item| (item.3, item.4));
@@ -461,6 +474,7 @@ fn run_dock() -> Result<Exit> {
                 + 1
                 + usize::from(dock_shortcuts.show_start)
                 + usize::from(dock_shortcuts.show_search)
+                + usize::from(dock_shortcuts.show_task_view)
                 + usize::from(dock_shortcuts.show_downloads),
         )?;
         let mut topbar = config
@@ -471,7 +485,7 @@ fn run_dock() -> Result<Exit> {
                     instance,
                     placement.monitor(),
                     appearance.top_bar_opacity_percent as f32 / 100.0,
-                    config.top_bar.show_tray,
+                    &config.top_bar,
                 )
             })
             .transpose()?;
@@ -482,8 +496,10 @@ fn run_dock() -> Result<Exit> {
                 + 1
                 + usize::from(dock_shortcuts.show_start)
                 + usize::from(dock_shortcuts.show_search)
+                + usize::from(dock_shortcuts.show_task_view)
                 + usize::from(dock_shortcuts.show_downloads),
             dock,
+            settings.edge,
         )?;
         suppress_window_border(hwnd);
         let mut renderer =
@@ -527,7 +543,9 @@ fn run_dock() -> Result<Exit> {
                 bar.set_visible(true)?;
             }
         }
-        if (settings.auto_hide || settings.hide_on_fullscreen)
+        if (settings.auto_hide
+            || settings.hide_on_fullscreen
+            || config.top_bar.enabled && config.top_bar.auto_hide)
             && SetTimer(Some(hwnd), RECOVERY_TIMER, RECOVERY_INTERVAL_MS, None) == 0
         {
             return Err(Error::from_thread());
@@ -557,7 +575,7 @@ fn run_dock() -> Result<Exit> {
                         return Err(Error::from_thread());
                     }
                     if wait == WAIT_OBJECT_0 {
-                        layout = Layout::for_window(hwnd, items.len(), dock)?;
+                        layout = Layout::for_window(hwnd, items.len(), dock, settings.edge)?;
                         layout.divider = app_divider(&items);
                         let dragging = pressed.as_ref().filter(|press| press.dragging);
                         let hover = cursor.filter(|_| dragging.is_none());
@@ -568,10 +586,10 @@ fn run_dock() -> Result<Exit> {
                             (
                                 press.index,
                                 drop.map_or(press.index, |(to, _, _)| to),
-                                point.x as f32 / layout.scale,
+                                layout.axis(point),
                             )
                         });
-                        let x = hover.map(|point| point.x as f32 / layout.scale);
+                        let x = hover.map(|point| layout.axis(point));
                         let held = pressed
                             .as_ref()
                             .filter(|press| !press.dragging)
@@ -689,7 +707,7 @@ fn run_dock() -> Result<Exit> {
                         }
                         if message.wParam.0 == 4 {
                             if let Some(bar) = &mut topbar {
-                                bar.focus_accessible();
+                                bar.focus_accessible()?;
                             }
                             continue;
                         }
@@ -808,6 +826,12 @@ fn run_dock() -> Result<Exit> {
                             message.message,
                             WM_REPOSITION | WM_SHELL_RESTART | WM_DESKTOP_RESUMED
                         ) {
+                            if visible && IsIconic(hwnd).as_bool() {
+                                // Shell operations can minimize a window directly,
+                                // bypassing its system-command handler.
+                                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                                placement.show()?;
+                            }
                             drop(picker.take());
                             crate::theme::refresh();
                             if let Some(taskbar) = &taskbar {
@@ -869,31 +893,20 @@ fn run_dock() -> Result<Exit> {
                             }
                         }
                         if recovery_tick {
-                            let mut point = POINT::default();
+                            if let Some(bar) = &mut topbar {
+                                bar.check_pointer()?;
+                            }
                             if visible
                                 && settings.auto_hide
                                 && hidden
-                                && GetCursorPos(&mut point).is_ok()
-                                && placement.reveal_at(point)
+                                && placement.pointer_at_reveal_edge()
                             {
                                 // Do not depend on WM_MOUSEMOVE reaching the
                                 // three-pixel strip after shell z-order changes.
                                 placement.show()?;
-                                let _ = KillTimer(Some(hwnd), HIDE_TIMER);
+                                let _ = hide_now(hwnd, appearance.auto_hide_delay_ms);
                                 hidden = false;
                                 frame_pending = true;
-                                // The pointer may already be stationary here;
-                                // initialize hover/leave tracking without
-                                // waiting for another mouse-move message.
-                                windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut point)
-                                    .ok()?;
-                                cursor = Some(point);
-                                let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT {
-                                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-                                    dwFlags: TME_LEAVE,
-                                    hwndTrack: hwnd,
-                                    dwHoverTime: 0,
-                                });
                             }
                             continue;
                         }
@@ -1079,7 +1092,21 @@ fn run_dock() -> Result<Exit> {
                                     }
                                     dock_menu(
                                         hwnd,
-                                        point,
+                                        if settings.edge.vertical() {
+                                            let mut anchor = hovered.map_or_else(
+                                                || {
+                                                    scene
+                                                        .panel
+                                                        .inward_anchor(settings.edge, layout.scale)
+                                                },
+                                                |index| scene.inward_anchor(layout, index),
+                                            );
+                                            anchor.y = point.y;
+                                            anchor
+                                        } else {
+                                            point
+                                        },
+                                        settings.edge,
                                         item,
                                         pins.len() < config::MAX_PINS,
                                         item.and_then(|(_, item)| jump_lists.get(&item.pin.target))
@@ -1339,7 +1366,12 @@ fn run_dock() -> Result<Exit> {
                                 cursor = Some(point);
                             }
                             WM_MOUSELEAVE => {
-                                if crate::ui::accessibility::pointer_inside(hwnd) {
+                                // At the reveal strip, Explorer and the dock can
+                                // both hit-test under the pointer. Rearming leave
+                                // tracking there can immediately queue another leave.
+                                let at_edge =
+                                    settings.auto_hide && placement.pointer_at_reveal_edge();
+                                if !at_edge && crate::ui::accessibility::pointer_inside(hwnd) {
                                     continue;
                                 }
                                 label.reset(hwnd);
@@ -1355,6 +1387,11 @@ fn run_dock() -> Result<Exit> {
                                 }
                             }
                             WM_TIMER if message.wParam.0 == HIDE_TIMER => {
+                                if placement.pointer_at_reveal_edge() {
+                                    // The revealed panel moves above the bottom gap.
+                                    // Keep it open while the pointer rests at the edge.
+                                    continue;
+                                }
                                 let _ = KillTimer(Some(hwnd), HIDE_TIMER);
                                 if cursor.is_none() && !file_dwell_running {
                                     hidden = true;
@@ -1428,14 +1465,14 @@ fn run_dock() -> Result<Exit> {
                                             continue;
                                         }
                                         if item.pin.target == "shell:Downloads" {
-                                            let icon = scene.icons[index];
-                                            let mut anchor = POINT {
-                                                x: ((icon.x + icon.width / 2.0) * layout.scale)
-                                                    as i32,
-                                                y: (icon.y * layout.scale) as i32,
-                                            };
+                                            let mut anchor = scene.inward_anchor(layout, index);
                                             let _ = ClientToScreen(hwnd, &mut anchor);
-                                            match crate::downloads::show(hwnd, anchor, appearance) {
+                                            match crate::downloads::show(
+                                                hwnd,
+                                                anchor,
+                                                layout.edge,
+                                                appearance,
+                                            ) {
                                                 Ok(Some(pin)) => {
                                                     send(Request::Launch(pin))?;
                                                 }
@@ -1507,15 +1544,19 @@ fn open_picker(
     fallback_anchor: POINT,
     mode: PickerMode,
 ) -> Option<Picker> {
-    let anchor = scene.icons.get(index).map_or(fallback_anchor, |icon| {
-        let mut point = POINT {
-            x: ((icon.x + icon.width / 2.0) * layout.scale) as i32,
-            y: (icon.y * layout.scale) as i32,
-        };
+    let anchor = scene.icons.get(index).map_or(fallback_anchor, |_| {
+        let mut point = scene.inward_anchor(layout, index);
         let _ = unsafe { ClientToScreen(hwnd, &mut point) };
         point
     });
-    match Picker::open(hwnd, anchor, &item.pin.target, &item.windows, mode) {
+    match Picker::open(
+        hwnd,
+        anchor,
+        layout.edge,
+        &item.pin.target,
+        &item.windows,
+        mode,
+    ) {
         Ok(picker) => Some(picker),
         Err(error) => {
             eprintln!("Could not open window picker: {error}");
@@ -1774,6 +1815,7 @@ fn window_summary(item: &DockItem) -> String {
 fn dock_menu(
     hwnd: HWND,
     mut point: POINT,
+    edge: DockEdge,
     item: Option<(usize, &DockItem)>,
     can_pin: bool,
     jumps: &[crate::platform::jump_list::Entry],
@@ -1840,12 +1882,14 @@ fn dock_menu(
         menu.divider()?;
     }
     menu.action(3, crate::i18n::text("Dock Settings…"))?;
-    menu.option(
-        0x7007,
-        crate::i18n::text("Launch at sign-in"),
-        true,
-        crate::startup::enabled(),
-    )?;
+    if item.is_none() {
+        menu.option(
+            0x7007,
+            crate::i18n::text("Launch Styled Dock at sign-in"),
+            true,
+            crate::startup::enabled(),
+        )?;
+    }
     menu.action(0x7002, crate::i18n::text("Task View"))?;
     menu.action(0x7003, crate::i18n::text("Show desktop"))?;
     menu.divider()?;
@@ -1856,13 +1900,22 @@ fn dock_menu(
     menu.action(0x7006, crate::i18n::text("Quit Styled Dock"))?;
     Ok(
         match (
-            menu.track(hwnd, point, TPM_RIGHTBUTTON | TPM_BOTTOMALIGN),
+            menu.track(
+                hwnd,
+                point,
+                TPM_RIGHTBUTTON
+                    | match edge {
+                        DockEdge::Bottom => TPM_BOTTOMALIGN,
+                        DockEdge::Left => TPM_LEFTALIGN | TPM_VCENTERALIGN,
+                        DockEdge::Right => TPM_RIGHTALIGN | TPM_VCENTERALIGN,
+                    },
+            ),
             item,
         ) {
             (1, Some((index, _))) => Some(MenuAction::Launch(index)),
             (2, Some((index, _))) => Some(MenuAction::TogglePin(index)),
             (3, _) => Some(MenuAction::Settings),
-            (0x7007, _) => Some(MenuAction::Startup),
+            (0x7007, None) => Some(MenuAction::Startup),
             (0x7001, Some((index, _))) => Some(MenuAction::Close(index)),
             (0x7002, _) => Some(MenuAction::System(crate::system::SystemAction::TaskView)),
             (0x7003, _) => Some(MenuAction::System(crate::system::SystemAction::ShowDesktop)),
@@ -1922,7 +1975,9 @@ impl WindowShape {
             .icons
             .iter()
             .map(|icon| icon.pixels(layout.scale))
-            .filter(|icon| icon.top < panel.top)
+            .filter(|icon| {
+                icon.top < panel.top || icon.left < panel.left || icon.right > panel.right
+            })
             .map(|icon| RECT {
                 left: icon.left - 1,
                 top: icon.top - 1,
@@ -1935,12 +1990,15 @@ impl WindowShape {
             panel,
             diameter,
             raised,
-            clip: (panel.bottom > layout.pixels.1 as i32).then_some(RECT {
-                left: 0,
-                top: 0,
-                right: layout.pixels.0 as i32,
-                bottom: layout.pixels.1 as i32,
-            }),
+            clip: (panel.bottom > layout.pixels.1 as i32
+                || panel.left < 0
+                || panel.right > layout.pixels.0 as i32)
+                .then_some(RECT {
+                    left: 0,
+                    top: 0,
+                    right: layout.pixels.0 as i32,
+                    bottom: layout.pixels.1 as i32,
+                }),
         }
     }
 
@@ -2019,6 +2077,7 @@ unsafe extern "system" fn window_proc(
         WM_COMMAND if crate::ui::accessibility::command(hwnd, wparam, lparam) => LRESULT(0),
         WM_DRAWITEM if crate::ui::accessibility::owner_draw(hwnd, wparam) => LRESULT(1),
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_SYSCOMMAND if wparam.0 as u32 & 0xfff0 == SC_MINIMIZE => LRESULT(0),
         WM_PAINT => {
             // Validate the update region here and keep rendering outside the window callback.
             let mut paint = PAINTSTRUCT::default();
@@ -2027,6 +2086,10 @@ unsafe extern "system" fn window_proc(
                 let _ = EndPaint(hwnd, &paint);
                 let _ = PostMessageW(Some(hwnd), WM_RENDER_DOCK, WPARAM(0), LPARAM(0));
             }
+            LRESULT(0)
+        }
+        WM_SIZE if wparam.0 as u32 == SIZE_MINIMIZED => {
+            post_dock_message(hwnd, WM_REPOSITION);
             LRESULT(0)
         }
         WM_SIZE => {
@@ -2192,6 +2255,7 @@ mod tests {
             config::Dock {
                 show_start: false,
                 show_search: false,
+                show_task_view: false,
                 ..Default::default()
             },
         );
@@ -2202,6 +2266,7 @@ mod tests {
             count: items.len(),
             divider: app_divider(&items),
             pixels: (600, 160),
+            edge: DockEdge::Bottom,
             dock: DockSize::new(Default::default()),
         };
         let point = |index: usize, fraction: f32| {
@@ -2238,11 +2303,12 @@ mod tests {
 
     #[test]
     fn shortcut_visibility_preserves_apps_and_fixed_order() {
-        for bits in 0..8 {
+        for bits in 0..16 {
             let dock = config::Dock {
                 show_start: bits & 1 != 0,
                 show_search: bits & 2 != 0,
                 show_downloads: bits & 4 != 0,
+                show_task_view: bits & 8 != 0,
                 ..Default::default()
             };
             let pins = [Pin {
@@ -2256,6 +2322,9 @@ mod tests {
             }
             if dock.show_search {
                 expected.push("dock:Search");
+            }
+            if dock.show_task_view {
+                expected.push("dock:TaskView");
             }
             expected.push("app.exe");
             if dock.show_downloads {
@@ -2311,6 +2380,7 @@ mod tests {
             count: items.len(),
             divider: app_divider(&items),
             pixels: (600, 160),
+            edge: DockEdge::Bottom,
             dock: DockSize::new(Default::default()),
         };
         let (x, y, size) = layout.icon(items.len() - 1);
@@ -2409,6 +2479,7 @@ mod tests {
             config::Dock {
                 show_start: false,
                 show_search: false,
+                show_task_view: false,
                 ..Default::default()
             },
         );
@@ -2443,6 +2514,7 @@ mod tests {
             config::Dock {
                 show_start: false,
                 show_search: false,
+                show_task_view: false,
                 ..Default::default()
             },
         );

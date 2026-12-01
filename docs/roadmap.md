@@ -1,7 +1,7 @@
 # Styled Dock status and roadmap
 
-Last implementation review: **2026-11-27**, against v1.4.0 and the unreleased
-working tree. Historical verification records below retain their original dates.
+Last implementation review: **2026-11-30**, against the v1.6.0 baseline and the
+unreleased working tree. Historical verification records retain their original dates.
 
 Styled Dock has a working dock and status-bar baseline. Full Windows taskbar
 replacement remains a longer-term goal. **English and Turkish support, first-time
@@ -59,8 +59,10 @@ current serial run; that single pass does not establish long-term reliability.
 CI runs selected tests and does not establish full desktop integration coverage.
 The earlier desktop automation helper could not target the app's windows;
 Settings was targetable in the current setup/localization check. Real mouse
-drag/drop, full context-menu behavior, keyboard focus, mixed-DPI monitors, sleep,
-Explorer restart, and fullscreen transitions still need hands-on verification.
+drag/drop, full context-menu behavior, keyboard focus, broader display coverage,
+sleep, and Explorer restart still need hands-on verification. See the
+[desktop integration results below](#desktop-integration-verification--2026-11-30)
+for the 100%/150% display pair.
 
 ## Development order
 
@@ -68,6 +70,52 @@ Explorer restart, and fullscreen transitions still need hands-on verification.
 
 - [ ] Restore the dock divider between pinned and unpinned apps. Verify on the
   Windows desktop that it is visible at native scale when both groups are present.
+
+### Desktop integration verification — 2026-11-30
+
+- [x] Reconcile dock and status bar placement with each window's actual monitor,
+  DPI, and bounds. The auto-hide strip uses three physical pixels at either scale.
+  The dock stays revealed while the pointer rests at the edge, including where
+  Explorer and the dock overlap.
+- [x] Ignore minimize commands sent to the dock and recover a dock that Windows
+  minimizes directly without taking focus. In the baseline, a direct native
+  minimize left the dock minimized. The Win+D shortcut itself did not reproduce
+  the reported failure on Windows 11 26H2 (build 26300.9974). With the fix, Win+D
+  showed the desktop with the dock and status bar visible, and the second press
+  restored the ordinary test window. This passed in floating mode on both
+  displays with either one primary.
+
+The Windows desktop had a 1920 × 1200 panel at 150% and a 1920 × 1080 display at
+100%, both at their native resolutions. The 100% display was above the 150%
+panel. Changing the primary display tested secondary placement both above and
+below the origin. The original primary display was restored after testing.
+
+| Selected display | Primary display | Floating | Reserve space | Auto-hide |
+| --- | --- | --- | --- | --- |
+| 150% panel | 150% panel | Passed | Passed | Passed |
+| 100% display | 150% panel | Passed | Passed | Passed |
+| 150% panel | 100% display | Passed | Passed | Passed |
+| 100% display | 100% display | Passed | Passed | Passed |
+
+Checks confirmed the dock was centered and stayed inside the selected display,
+with its bottom aligned to the work area, reserved band, or physical edge as
+appropriate. The status bar reserved 28 physical pixels at 100% and 42 at 150%.
+Auto-hide revealed and hid the dock again on both displays. The dock overlaid
+the native taskbar in auto-hide mode. Full desktop and native-scale surface
+captures are under `%LOCALAPPDATA%\StyledDockDev\desktop-integration-20261130`
+in the `final-*` directories.
+
+The seven-scenario `Smoke -Fullscreen` matrix passed with each display as
+primary. This covered fullscreen entry and recovery, duplicate launch, normal
+quit, forced termination, and Explorer work-area restoration. On both the
+baseline and the fixed build, Explorer took over half a second to restore both
+reservations after the simulated shell notifications. The diagnostic now waits
+for the expected work area within its five-second timeout. Windows taskbar
+hiding was disabled for these runs. The eight focused animation, placement,
+and status bar tests passed, along with formatting and diff checks.
+
+Other Windows builds, mixed scale pairings beyond 100%/150%, horizontal display
+arrangements, and physical monitor disconnect/reconnect remain unverified.
 
 ### 1. Add GitHub release updates
 
@@ -142,12 +190,15 @@ software work proceeds.
   fullscreen recovery, duplicate launch, Settings, quit, forced termination,
   taskbar restoration, and short CPU/working-set samples.
 
+- [x] Keep a visible dock on screen during Show desktop. The direct-minimize
+  regression and native Win+D behavior are recorded above.
 - [ ] Resolve the reproducible work-area reservation failure and investigate
   intermittent tray lifecycle failures without excluding them to get a green run.
 - [ ] Verify taskbar hiding, top-bar reservations, normal quit, forced termination,
   duplicate launch, and taskbar restoration together in a disposable desktop session.
-- [ ] Test Explorer restart, sleep/resume, fullscreen entry/exit, monitor
-  disconnect/reconnect, and mixed DPI in floating, reserve-space, and auto-hide modes.
+- [ ] Test Explorer restart, sleep/resume, real-app fullscreen transitions,
+  monitor disconnect/reconnect, and additional display scale pairings in
+  floating, reserve-space, and auto-hide modes.
 - [ ] Verify real pin/reorder/cancel gestures, Start/Search placement persistence,
   Downloads drag-out/context actions, app switching, and keyboard focus return.
 - [ ] Test tray discovery, callbacks, overflow, and cached recovery with real apps;

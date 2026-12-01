@@ -9,7 +9,9 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::LibraryLoader::{
+    FindResourceW, GetModuleHandleW, LoadResource, LockResource, SizeofResource,
+};
 use windows::Win32::UI::Controls::Dialogs::*;
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -18,7 +20,8 @@ use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Error, HSTRING, PCWSTR, PWSTR, Result, w};
 
-use crate::config::{Appearance, Config, MAX_PINS, Pin, Source};
+use crate::config::{Appearance, Config, DockEdge, MAX_PINS, Pin, Source};
+use crate::icons::{self, Symbol};
 use crate::placement::display_names;
 use crate::popup::{self, ACCENT, Font, INK, LINE, MUTED, PANEL, SELECTED, SIDEBAR};
 
@@ -84,6 +87,15 @@ const ID_CHECK_UPDATE: i32 = 155;
 const ID_INSTALL_UPDATE: i32 = 156;
 const ID_UPDATE_STATUS: i32 = 157;
 const ID_VERSION: i32 = 158;
+const ID_RELEASE_NOTES: i32 = 160;
+const ID_DOCK_EDGE: i32 = 161;
+const ID_TOP_BAR_AUTO_HIDE: i32 = 162;
+const ID_GENERAL_LOGOS: i32 = 163;
+const ID_TASK_VIEW: i32 = 164;
+const ID_BRAND_ICON: i32 = 165;
+const NAVIGATION_SURFACE: COLORREF = popup::rgb(0xe8edf5);
+const DOCK_LOGO: u16 = 301;
+const WINDOWS_LOGO: u16 = 302;
 const TBM_GETPOS: u32 = WM_USER;
 const APPEARANCE_SLIDERS: [(i32, i32, u32, u32); 4] = [
     (ID_DOCK_SIZE, 211, 60, 160),
@@ -91,14 +103,15 @@ const APPEARANCE_SLIDERS: [(i32, i32, u32, u32); 4] = [
     (ID_DOCK_OPACITY, ID_DOCK_OPACITY_VALUE, 0, 100),
     (ID_TOP_BAR_OPACITY, ID_TOP_BAR_OPACITY_VALUE, 0, 100),
 ];
-const COMBO_BOXES: [i32; 4] = [ID_LANGUAGE, ID_DISPLAY, ID_MODE, ID_THEME];
+const COMBO_BOXES: [i32; 5] = [ID_LANGUAGE, ID_DISPLAY, ID_DOCK_EDGE, ID_MODE, ID_THEME];
+const DOCK_EDGES: [&str; 3] = ["Bottom", "Left", "Right"];
 
 const PAGES: [(&str, &str, &str, &[i32]); 7] = [
     (
         "General",
         "General Settings",
         "Choose your language and Windows startup preferences.",
-        &[231, ID_LANGUAGE, ID_STARTUP, 232],
+        &[231, ID_LANGUAGE, ID_STARTUP, 232, ID_GENERAL_LOGOS],
     ),
     (
         "Display",
@@ -107,9 +120,12 @@ const PAGES: [(&str, &str, &str, &[i32]); 7] = [
         &[
             200,
             ID_DISPLAY,
+            233,
+            ID_DOCK_EDGE,
             201,
             ID_MODE,
             ID_TOP_BAR,
+            ID_TOP_BAR_AUTO_HIDE,
             ID_TRAY,
             ID_FULLSCREEN,
             ID_TASKBAR,
@@ -166,7 +182,7 @@ const PAGES: [(&str, &str, &str, &[i32]); 7] = [
         "Shortcuts",
         "Dock Shortcuts",
         "Choose which Windows shortcuts appear in the dock.",
-        &[ID_START, ID_SEARCH, ID_DOWNLOADS],
+        &[ID_START, ID_SEARCH, ID_TASK_VIEW, ID_DOWNLOADS],
     ),
     (
         "Pinned Apps",
@@ -198,13 +214,31 @@ const PAGES: [(&str, &str, &str, &[i32]); 7] = [
             ID_UPDATE_STATUS,
             ID_VERSION,
             159,
-            160,
+            ID_RELEASE_NOTES,
         ],
     ),
 ];
 
-// Keep a marker for every page; a missing marker must fail at compile time.
-const PAGE_MARKS: [&str; PAGES.len()] = ["⚙", "▣", "◐", "▦", "⌕", "▤", "↻"];
+const PAGE_ICONS: [Symbol; PAGES.len()] = [
+    Symbol::Sliders,
+    Symbol::Display,
+    Symbol::Appearance,
+    Symbol::Grid,
+    Symbol::Shortcut,
+    Symbol::Pin,
+    Symbol::Update,
+];
+
+// Card edges and row dividers in dialog units, aligned to the resource controls.
+const PAGE_SURFACES: [(i32, &[i32]); PAGES.len()] = [
+    (222, &[120, 155]),
+    (231, &[138, 195]),
+    (218, &[91, 193]),
+    (216, &[157]),
+    (187, &[93, 123, 153]),
+    (223, &[142]),
+    (230, &[89, 149]),
+];
 
 pub struct SettingsWindow {
     hwnd: HWND,
@@ -225,6 +259,7 @@ impl SettingsWindow {
             config,
             displays: Vec::new(),
             skin: None,
+            logos: None,
             saved: false,
             captions: Vec::new(),
             original_language,
@@ -328,6 +363,7 @@ struct State {
     config: Config,
     displays: Vec<String>,
     skin: Option<SettingsSkin>,
+    logos: Option<SettingsLogos>,
     saved: bool,
     captions: Vec<(HWND, String)>,
     original_language: String,
@@ -340,16 +376,18 @@ struct SettingsSkin {
     sidebar_font: Font,
     panel: HBRUSH,
     sidebar: HBRUSH,
+    surround: HBRUSH,
 }
 
 impl SettingsSkin {
     fn new(dpi: i32) -> Self {
         Self {
             title: Font::new(24, dpi, FW_SEMIBOLD),
-            brand: Font::new(16, dpi, FW_SEMIBOLD),
-            sidebar_font: Font::new(13, dpi, FW_MEDIUM),
+            brand: Font::new(15, dpi, FW_SEMIBOLD),
+            sidebar_font: Font::new(14, dpi, FW_MEDIUM),
             panel: unsafe { CreateSolidBrush(popup::adapted(PANEL)) },
-            sidebar: unsafe { CreateSolidBrush(popup::adapted(SIDEBAR)) },
+            sidebar: unsafe { CreateSolidBrush(popup::adapted(NAVIGATION_SURFACE)) },
+            surround: unsafe { CreateSolidBrush(popup::adapted(SIDEBAR)) },
         }
     }
 
@@ -364,14 +402,14 @@ impl SettingsSkin {
             let _ = GetClientRect(hwnd, &mut client);
             let _ = MapDialogRect(hwnd, &mut guides);
         }
-        popup::fill(dc, &client, PANEL);
+        popup::fill(dc, &client, SIDEBAR);
         popup::fill(
             dc,
             &RECT {
                 right: guides.right,
                 ..client
             },
-            SIDEBAR,
+            NAVIGATION_SURFACE,
         );
         popup::fill(
             dc,
@@ -382,6 +420,43 @@ impl SettingsSkin {
             },
             LINE,
         );
+        let page = control_message(hwnd, ID_PAGES, LB_GETCURSEL, 0, 0) as usize;
+        if let Some(&(bottom, dividers)) = PAGE_SURFACES.get(page) {
+            let map = |mut rect: RECT| {
+                let _ = unsafe { MapDialogRect(hwnd, &mut rect) };
+                rect
+            };
+            let card = map(RECT {
+                left: 122,
+                top: 60,
+                right: 436,
+                bottom,
+            });
+            let dpi = unsafe { GetDpiForWindow(hwnd) } as i32;
+            let radius = popup::scale(14, dpi);
+            popup::rounded(dc, &card, LINE, radius);
+            popup::rounded(
+                dc,
+                &RECT {
+                    left: card.left + 1,
+                    top: card.top + 1,
+                    right: card.right - 1,
+                    bottom: card.bottom - 1,
+                },
+                PANEL,
+                radius - 2,
+            );
+            for &y in dividers {
+                let mut line = map(RECT {
+                    left: 130,
+                    right: 428,
+                    top: y,
+                    bottom: y,
+                });
+                line.bottom += 1;
+                popup::fill(dc, &line, LINE);
+            }
+        }
         popup::fill(
             dc,
             &RECT {
@@ -400,6 +475,7 @@ impl Drop for SettingsSkin {
         unsafe {
             let _ = DeleteObject(self.panel.into());
             let _ = DeleteObject(self.sidebar.into());
+            let _ = DeleteObject(self.surround.into());
         }
     }
 }
@@ -417,6 +493,24 @@ impl State {
             let _ = EnumChildWindows(Some(hwnd), Some(theme_control), LPARAM(0));
         }
         let dpi = unsafe { GetDpiForWindow(hwnd) } as i32;
+        if self.logos.as_ref().is_none_or(|logos| logos.dpi != dpi) {
+            let logos = SettingsLogos::new(dpi);
+            unsafe {
+                SendMessageW(
+                    hwnd,
+                    WM_SETICON,
+                    Some(WPARAM(ICON_SMALL as usize)),
+                    Some(LPARAM(logos.caption.0 as isize)),
+                );
+                SendMessageW(
+                    hwnd,
+                    WM_SETICON,
+                    Some(WPARAM(ICON_BIG as usize)),
+                    Some(LPARAM(logos.brand.0 as isize)),
+                );
+            }
+            self.logos = Some(logos);
+        }
         let skin = if popup::high_contrast() {
             None
         } else {
@@ -441,7 +535,7 @@ impl State {
             ID_PAGES,
             LB_SETITEMHEIGHT,
             0,
-            popup::scale(36, dpi) as isize,
+            popup::scale(35, dpi) as isize,
         );
         unsafe {
             let preference = DWMWCP_ROUND;
@@ -468,6 +562,7 @@ impl State {
             }
             set_text(hwnd, ID_PAGE_TITLE, crate::i18n::text(title));
             set_text(hwnd, ID_PAGE_DESCRIPTION, crate::i18n::text(description));
+            let _ = unsafe { InvalidateRect(Some(hwnd), None, true) };
         }
     }
 
@@ -480,7 +575,7 @@ impl State {
         let dpi = unsafe { GetDpiForWindow(hwnd) } as i32;
         let px = |dip| popup::scale(dip, dpi);
         let (font, ink) = if let Some(skin) = &self.skin {
-            popup::fill(item.hDC, &bounds, SIDEBAR);
+            popup::fill(item.hDC, &bounds, NAVIGATION_SURFACE);
             if selected {
                 popup::rounded(
                     item.hDC,
@@ -492,34 +587,19 @@ impl State {
                     SELECTED,
                     px(10),
                 );
+                let middle = (bounds.top + bounds.bottom) / 2;
+                popup::rounded(
+                    item.hDC,
+                    &RECT {
+                        left: bounds.left + px(3),
+                        top: middle - px(8),
+                        right: bounds.left + px(6),
+                        bottom: middle + px(8),
+                    },
+                    ACCENT,
+                    px(3),
+                );
             }
-            let badge = RECT {
-                left: bounds.left + px(9),
-                top: bounds.top + px(8),
-                right: bounds.left + px(29),
-                bottom: bounds.bottom - px(8),
-            };
-            popup::rounded(
-                item.hDC,
-                &badge,
-                if selected { ACCENT } else { SELECTED },
-                px(6),
-            );
-            let mark = PAGE_MARKS[item.itemID as usize];
-            popup::draw_text(
-                item.hDC,
-                mark,
-                &mut RECT {
-                    left: badge.left + px(4),
-                    ..badge
-                },
-                skin.sidebar_font.0,
-                if selected {
-                    popup::rgb(0xffffff)
-                } else {
-                    ACCENT
-                },
-            );
             (skin.sidebar_font.0, if selected { ACCENT } else { INK })
         } else {
             let (background, text) = if selected {
@@ -534,6 +614,19 @@ impl State {
             );
             (HFONT::default(), COLORREF(unsafe { GetSysColor(text) }))
         };
+        let icon_size = px(21);
+        icons::draw_gdi(
+            item.hDC,
+            PAGE_ICONS[item.itemID as usize],
+            bounds.left + px(10),
+            (bounds.top + bounds.bottom - icon_size) / 2,
+            icon_size,
+            if self.skin.is_some() && !selected {
+                MUTED
+            } else {
+                ink
+            },
+        );
         popup::draw_text(
             item.hDC,
             crate::i18n::text(label),
@@ -544,7 +637,7 @@ impl State {
             font,
             ink,
         );
-        if item.itemState.0 & ODS_FOCUS.0 != 0 {
+        if item.itemState.0 & (ODS_FOCUS.0 | ODS_NOFOCUSRECT.0) == ODS_FOCUS.0 {
             let _ = unsafe {
                 DrawFocusRect(
                     item.hDC,
@@ -613,6 +706,11 @@ impl State {
             add_text(hwnd, ID_MODE, CB_ADDSTRING, label);
         }
         let placement = &self.config.placement;
+        control_message(hwnd, ID_DOCK_EDGE, CB_RESETCONTENT, 0, 0);
+        for label in DOCK_EDGES {
+            add_text(hwnd, ID_DOCK_EDGE, CB_ADDSTRING, label);
+        }
+        control_message(hwnd, ID_DOCK_EDGE, CB_SETCURSEL, placement.edge as usize, 0);
         let mode = if placement.auto_hide {
             2
         } else {
@@ -623,8 +721,10 @@ impl State {
             (ID_AUTO_UPDATE, self.config.general.auto_update),
             (ID_START, self.config.dock.show_start),
             (ID_SEARCH, self.config.dock.show_search),
+            (ID_TASK_VIEW, self.config.dock.show_task_view),
             (ID_DOWNLOADS, self.config.dock.show_downloads),
             (ID_TOP_BAR, self.config.top_bar.enabled),
+            (ID_TOP_BAR_AUTO_HIDE, self.config.top_bar.auto_hide),
             (ID_TRAY, self.config.top_bar.show_tray),
             (ID_FULLSCREEN, placement.hide_on_fullscreen),
             (ID_TASKBAR, placement.hide_taskbar),
@@ -675,7 +775,17 @@ impl State {
 
     fn translate(&self, hwnd: HWND) {
         crate::i18n::translate_captions(&self.captions);
+        set_text(
+            hwnd,
+            ID_VERSION,
+            &crate::tr!(
+                "Installed version: {version}",
+                version = env!("CARGO_PKG_VERSION")
+            ),
+        );
+        set_text(hwnd, ID_UPDATE_STATUS, &crate::platform::update::status());
         for (id, labels) in [
+            (ID_DOCK_EDGE, &DOCK_EDGES[..]),
             (ID_MODE, &["Floating", "Reserve space", "Auto-hide"][..]),
             (ID_THEME, &["Auto (Windows)", "Light", "Dark"][..]),
         ] {
@@ -832,13 +942,20 @@ impl State {
             self.config.placement.monitor.clone_from(display);
         }
         let mode = control_message(hwnd, ID_MODE, CB_GETCURSEL, 0, 0);
+        let edge = control_message(hwnd, ID_DOCK_EDGE, CB_GETCURSEL, 0, 0);
+        self.config.placement.edge = DockEdge::ALL
+            .get(edge as usize)
+            .copied()
+            .unwrap_or_default();
         self.config.placement.reserve_space = mode == 1;
         self.config.placement.auto_hide = mode == 2;
         self.config.general.auto_update = checked(hwnd, ID_AUTO_UPDATE);
         self.config.dock.show_start = checked(hwnd, ID_START);
         self.config.dock.show_search = checked(hwnd, ID_SEARCH);
+        self.config.dock.show_task_view = checked(hwnd, ID_TASK_VIEW);
         self.config.dock.show_downloads = checked(hwnd, ID_DOWNLOADS);
         self.config.top_bar.enabled = checked(hwnd, ID_TOP_BAR);
+        self.config.top_bar.auto_hide = checked(hwnd, ID_TOP_BAR_AUTO_HIDE);
         self.config.top_bar.show_tray = checked(hwnd, ID_TRAY);
         self.config.placement.hide_on_fullscreen = checked(hwnd, ID_FULLSCREEN);
         self.config.placement.hide_taskbar = checked(hwnd, ID_TASKBAR);
@@ -881,11 +998,16 @@ impl State {
     fn command(&mut self, hwnd: HWND, id: i32) -> Result<()> {
         let selection = selected_pin(hwnd);
         match id {
-            160 => {
+            ID_RELEASE_NOTES => {
                 crate::shell::launch("https://github.com/amacsizadam4/styled-dock/releases/latest")?
             }
             ID_CHECK_UPDATE | ID_INSTALL_UPDATE => {
-                crate::platform::update::start(id == ID_INSTALL_UPDATE)?;
+                let result = crate::platform::update::start(id == ID_INSTALL_UPDATE);
+                let status = match result {
+                    Ok(()) => crate::platform::update::status(),
+                    Err(error) => error.message().to_string(),
+                };
+                set_text(hwnd, ID_UPDATE_STATUS, &status);
             }
             1 => self.save(hwnd)?,
             ID_PATH => {
@@ -1208,11 +1330,6 @@ unsafe extern "system" fn dialog_proc(
                 }
             }
             control_message(hwnd, ID_PAGES, LB_SETCURSEL, 0, 0);
-            set_text(
-                hwnd,
-                ID_VERSION,
-                &format!("Styled Dock {}", env!("CARGO_PKG_VERSION")),
-            );
             unsafe {
                 SetTimer(Some(hwnd), 904, 1000, None);
             }
@@ -1280,19 +1397,25 @@ unsafe extern "system" fn dialog_proc(
                 return 1;
             }
             if message == WM_CTLCOLORDLG {
-                return skin.panel.0 as isize;
+                return skin.surround.0 as isize;
             }
             let id = unsafe { GetDlgCtrlID(HWND(lparam.0 as *mut _)) };
-            let sidebar = matches!(id, ID_BRAND | ID_PAGES);
+            let (surface, brush) = match id {
+                ID_BRAND | ID_PAGES | ID_COPY => (NAVIGATION_SURFACE, skin.sidebar),
+                ID_PAGE_TITLE | ID_PAGE_DESCRIPTION | ID_PATH | ID_ERROR | ID_DEFAULTS | 1 | 2 => {
+                    (SIDEBAR, skin.surround)
+                }
+                _ => (PANEL, skin.panel),
+            };
             unsafe {
-                SetBkColor(dc, popup::adapted(if sidebar { SIDEBAR } else { PANEL }));
+                SetBkColor(dc, popup::adapted(surface));
                 SetTextColor(
                     dc,
                     popup::adapted(if id == ID_PATH {
                         ACCENT
                     } else if matches!(
                         id,
-                        ID_PAGE_DESCRIPTION | 211 | 213 | 215 | 217 | 224 | 226 | 228 | 230
+                        ID_PAGE_DESCRIPTION | 211 | 213 | 215 | 217 | 224 | 226 | 228 | 230 | 232
                     ) {
                         MUTED
                     } else {
@@ -1300,11 +1423,16 @@ unsafe extern "system" fn dialog_proc(
                     }),
                 );
             }
-            if sidebar {
-                skin.sidebar.0 as isize
-            } else {
-                skin.panel.0 as isize
+            brush.0 as isize
+        }
+        WM_DRAWITEM
+            if matches!(wparam.0 as i32, ID_GENERAL_LOGOS | ID_BRAND_ICON) && lparam.0 != 0 =>
+        {
+            let data = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const State;
+            if let Some(logos) = unsafe { data.as_ref() }.and_then(|state| state.logos.as_ref()) {
+                logos.draw(unsafe { &*(lparam.0 as *const DRAWITEMSTRUCT) });
             }
+            1
         }
         WM_DRAWITEM if wparam.0 as i32 == ID_PAGES && lparam.0 != 0 => {
             let data = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const State;
@@ -1410,6 +1538,9 @@ unsafe extern "system" fn dialog_proc(
                     | ID_ADD
                     | ID_UPDATE
                     | ID_DEFAULTS
+                    | ID_CHECK_UPDATE
+                    | ID_INSTALL_UPDATE
+                    | ID_RELEASE_NOTES
             );
             if !(button && code == BN_CLICKED || id == ID_PINS && code == LBN_SELCHANGE) {
                 return 0;
@@ -1486,6 +1617,99 @@ unsafe extern "system" fn combo_proc(
             let _ = InvalidateRect(Some(hwnd), None, false);
         }
         result
+    }
+}
+
+struct SettingsLogos {
+    dpi: i32,
+    caption: HICON,
+    brand: HICON,
+    dock: HICON,
+    windows: HICON,
+}
+
+impl SettingsLogos {
+    fn new(dpi: i32) -> Self {
+        let load = |id, dip| load_logo(id, popup::scale(dip, dpi)).unwrap_or_default();
+        Self {
+            dpi,
+            caption: load(DOCK_LOGO, 16),
+            brand: load(DOCK_LOGO, 32),
+            dock: load(DOCK_LOGO, 60),
+            windows: load(WINDOWS_LOGO, 60),
+        }
+    }
+
+    fn draw(&self, item: &DRAWITEMSTRUCT) {
+        let area = item.rcItem;
+        let brand = item.CtlID == ID_BRAND_ICON as u32;
+        let surface = if popup::high_contrast() {
+            COLORREF(unsafe { GetSysColor(COLOR_BTNFACE) })
+        } else if brand {
+            NAVIGATION_SURFACE
+        } else {
+            PANEL
+        };
+        popup::fill(item.hDC, &area, surface);
+        let center = (area.left + area.right) / 2;
+        let middle = (area.top + area.bottom) / 2;
+        let draw = |icon: HICON, x, dip| {
+            let size = popup::scale(dip, self.dpi).min(area.bottom - area.top);
+            if size > 0 && !icon.is_invalid() {
+                let _ = unsafe {
+                    DrawIconEx(
+                        item.hDC,
+                        x - size / 2,
+                        middle - size / 2,
+                        icon,
+                        size,
+                        size,
+                        0,
+                        None,
+                        DI_NORMAL,
+                    )
+                };
+            }
+        };
+        if brand {
+            draw(self.brand, center, 32);
+        } else {
+            let gap = popup::scale(37, self.dpi);
+            draw(self.dock, center - gap, 60);
+            draw(self.windows, center + gap, 60);
+        }
+    }
+}
+
+impl Drop for SettingsLogos {
+    fn drop(&mut self) {
+        for icon in [self.caption, self.brand, self.dock, self.windows] {
+            if !icon.is_invalid() {
+                let _ = unsafe { DestroyIcon(icon) };
+            }
+        }
+    }
+}
+
+fn load_logo(id: u16, size: i32) -> Result<HICON> {
+    unsafe {
+        // Windows accepts PNG-encoded icon images from a private resource type.
+        let module = Some(GetModuleHandleW(None)?);
+        let resource = FindResourceW(module, PCWSTR(id as *const u16), w!("SETTINGS_LOGO"));
+        let handle = LoadResource(module, resource)?;
+        let data = LockResource(handle).cast::<u8>();
+        let length = SizeofResource(module, resource) as usize;
+        if data.is_null() || length == 0 {
+            return Err(Error::from_hresult(E_FAIL));
+        }
+        CreateIconFromResourceEx(
+            std::slice::from_raw_parts(data, length),
+            true,
+            0x0003_0000,
+            size,
+            size,
+            LR_DEFAULTCOLOR,
+        )
     }
 }
 
@@ -1656,6 +1880,11 @@ mod tests {
     #[test]
     fn settings_opens_and_draws_every_page() -> Result<()> {
         let settings = SettingsWindow::open(unsafe { GetModuleHandleW(None)? }.into(), None)?;
+        let logos = settings._state.logos.as_ref().expect("settings logos");
+        assert!(!logos.caption.is_invalid());
+        assert!(!logos.brand.is_invalid());
+        assert!(!logos.dock.is_invalid());
+        assert!(!logos.windows.is_invalid());
         let hwnd = settings.hwnd;
         let sidebar = unsafe { GetDlgItem(Some(hwnd), ID_PAGES)? };
         assert_eq!(
@@ -1702,6 +1931,18 @@ mod tests {
                         Some(LPARAM((&raw const item) as isize)),
                     );
                 }
+            }
+        }
+        assert!(read_text(hwnd, ID_VERSION).contains(env!("CARGO_PKG_VERSION")));
+        if cfg!(debug_assertions) {
+            for id in [ID_CHECK_UPDATE, ID_INSTALL_UPDATE] {
+                set_text(hwnd, ID_UPDATE_STATUS, "");
+                control_message(hwnd, id, BM_CLICK, 0, 0);
+                assert!(
+                    read_text(hwnd, ID_UPDATE_STATUS).contains(crate::i18n::text(
+                        "Updates are disabled in development builds."
+                    ))
+                );
             }
         }
         unsafe { ReleaseDC(Some(sidebar), dc) };
