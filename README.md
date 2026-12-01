@@ -23,8 +23,7 @@ Change the color mode, dock size, hover zoom, and background opacity.
 
 ## About this project
 
-I'm not a professional developer. This project was made using **AI generation
-and AI-assisted development**, with ideas, feedback, and testing along the way.
+Styled Dock is an independent project shaped by hands-on testing and feedback.
 I'm sharing it so other people can try it, understand how it works, and help
 improve it. Some parts are experimental, especially the Windows tray integration.
 
