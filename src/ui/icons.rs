@@ -35,6 +35,7 @@ pub enum Symbol {
     Ethernet,
     Cellular,
     Network,
+    Drive,
     Bluetooth,
     Display,
     Sliders,
@@ -102,6 +103,19 @@ fn paths(symbol: Symbol) -> Vec<Path> {
                 .map(|(x, y)| (12.0 + (x - 12.0) * 0.44, y))
                 .collect(),
             vec![(3.0, 12.0), (21.0, 12.0)],
+        ],
+        Symbol::Drive => vec![
+            vec![
+                (3.0, 14.0),
+                (6.0, 5.0),
+                (18.0, 5.0),
+                (21.0, 14.0),
+                (21.0, 19.0),
+                (3.0, 19.0),
+                (3.0, 14.0),
+                (21.0, 14.0),
+            ],
+            vec![(16.0, 16.5), (18.0, 16.5)],
         ],
         Symbol::Bluetooth => vec![vec![
             (6.0, 7.0),

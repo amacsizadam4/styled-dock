@@ -14,6 +14,7 @@ use windows_numerics::Vector2;
 
 use crate::config::DockEdge;
 use crate::layout::{Layout, Scene};
+use crate::platform::app_badges::{Badge, Badges};
 use crate::shell::Icon;
 
 pub struct Renderer {
@@ -24,6 +25,7 @@ pub struct Renderer {
     write: IDWriteFactory,
     label: IDWriteTextFormat,
     detail: IDWriteTextFormat,
+    badge: IDWriteTextFormat,
 }
 
 pub(crate) struct Surface {
@@ -145,6 +147,11 @@ impl Renderer {
         let write = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
         let label = text_format(&write, 14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
         let detail = text_format(&write, 12.0, DWRITE_FONT_WEIGHT_NORMAL)?;
+        let badge = text_format(&write, 11.0, DWRITE_FONT_WEIGHT_BOLD)?;
+        unsafe {
+            badge.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            badge.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+        }
         Ok(Self {
             surface,
             brush,
@@ -153,6 +160,7 @@ impl Renderer {
             write,
             label,
             detail,
+            badge,
         })
     }
 
@@ -205,6 +213,7 @@ impl Renderer {
         hover: Option<(usize, &str)>,
         dragged: Option<usize>,
         focused: Option<usize>,
+        badges: &Badges,
     ) -> Result<()> {
         let size = layout.pixels;
         if size.0 == 0 || size.1 == 0 {
@@ -212,7 +221,7 @@ impl Renderer {
         }
         self.surface.begin(size, layout.scale * 96.0)?;
         unsafe {
-            self.draw_dock(scene, items, layout, dragged);
+            self.draw_dock(scene, items, layout, dragged, badges);
             if let Some(bounds) = focused.and_then(|index| scene.icons.get(index)) {
                 self.brush.SetColor(&color(0x90c2ff, 1.0));
                 self.surface.context.DrawRoundedRectangle(
@@ -255,6 +264,7 @@ impl Renderer {
         items: &[crate::window::DockItem],
         layout: Layout,
         dragged: Option<usize>,
+        badges: &Badges,
     ) {
         unsafe {
             self.brush.SetColor(&color(0x171c2a, self.opacity));
@@ -416,6 +426,8 @@ impl Renderer {
             } else {
                 self.draw_fallback(left, top, size);
             }
+            self.draw_badge(*bounds, item.badge(badges));
+            self.draw_app_status(*bounds, super::app_status::for_windows(&item.windows));
             if !item.windows.is_empty() {
                 let foreground =
                     unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
@@ -457,6 +469,131 @@ impl Renderer {
                         .SetColor(&color(if attention { 0xffb74d } else { 0xe3edf9 }, 1.0));
                     self.surface.context.FillEllipse(&dot, &self.brush);
                 }
+            }
+        }
+    }
+
+    fn draw_app_status(&self, icon: crate::layout::Bounds, status: super::app_status::Status) {
+        use super::app_status::Progress;
+        let context = &self.surface.context;
+        if let Some(progress) = status.progress {
+            let x = icon.x + 2.0;
+            let width = (icon.width * 0.56).max(4.0);
+            let y = icon.y + icon.height - 5.0;
+            let (color_code, percent) = match progress {
+                Progress::Indeterminate => (0x80bbff, 0),
+                Progress::Normal(percent) => (0x80bbff, percent),
+                Progress::Paused(percent) => (0xffcb63, percent),
+                Progress::Error(percent) => (0xff7152, percent),
+            };
+            unsafe {
+                self.brush.SetColor(&color(0x172130, 1.0));
+                context.FillRectangle(&rect(x - 1.0, y - 1.0, width + 2.0, 5.0), &self.brush);
+                self.brush.SetColor(&color(color_code, 1.0));
+                if progress == Progress::Indeterminate {
+                    for segment in 0..3 {
+                        context.FillRectangle(
+                            &rect(x + width * segment as f32 / 3.0, y, width / 6.0, 3.0),
+                            &self.brush,
+                        );
+                    }
+                } else {
+                    context.FillRectangle(
+                        &rect(x, y, (width * f32::from(percent) / 100.0).max(1.0), 3.0),
+                        &self.brush,
+                    );
+                }
+            }
+        }
+        if let Some(symbol) = status.overlay {
+            let side = (icon.width * 0.33).clamp(8.0, 16.0);
+            let x = icon.x + icon.width - side;
+            let y = icon.y + icon.height - side;
+            let bounds = rect(x, y, side, side);
+            unsafe {
+                self.brush.SetColor(&color(0x37447b, 1.0));
+                context.FillRectangle(&bounds, &self.brush);
+                self.brush.SetColor(&color(0xffffff, 1.0));
+                context.DrawText(
+                    &[symbol as u16],
+                    &self.badge,
+                    &bounds,
+                    &self.brush,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+            }
+        }
+    }
+
+    fn draw_badge(&self, icon: crate::layout::Bounds, badge: Badge) {
+        let context = &self.surface.context;
+        if badge.pending {
+            let radius = (icon.width * 0.12).min(4.5);
+            let dot = D2D1_ELLIPSE {
+                point: Vector2 {
+                    X: icon.x + radius + 1.0,
+                    Y: icon.y + radius + 1.0,
+                },
+                radiusX: radius,
+                radiusY: radius,
+            };
+            unsafe {
+                self.brush.SetColor(&color(0xf24f68, 1.0));
+                context.FillEllipse(&dot, &self.brush);
+                self.brush.SetColor(&color(0x281320, 1.0));
+                context.DrawEllipse(&dot, &self.brush, 1.0, None);
+            }
+        }
+        if badge.unread == 0 {
+            return;
+        }
+        let text = if badge.unread > 99 {
+            "99+".to_owned()
+        } else {
+            badge.unread.to_string()
+        };
+        let width = (9.0 + 7.0 * text.len() as f32).min(icon.width);
+        let height = 16.0_f32.min(icon.height);
+        let x = icon.x + icon.width - width;
+        // Keep the dot and count separate even when the dock shrinks to fit.
+        let y = if badge.pending && width + 10.0 > icon.width {
+            icon.y + (icon.height * 0.25).min(icon.height - height)
+        } else {
+            icon.y
+        };
+        let pill = D2D1_ROUNDED_RECT {
+            rect: rect(x, y, width, height),
+            radiusX: height / 2.0,
+            radiusY: height / 2.0,
+        };
+        let text: Vec<_> = text.encode_utf16().collect();
+        unsafe {
+            self.brush.SetColor(&color(0xa41e40, 1.0));
+            context.FillRoundedRectangle(&pill, &self.brush);
+            self.brush.SetColor(&color(0x281320, 1.0));
+            context.DrawRoundedRectangle(&pill, &self.brush, 1.0, None);
+            if let Ok(text_layout) = self
+                .write
+                .CreateTextLayout(&text, &self.badge, width, height)
+            {
+                let point_size = 11.0_f32
+                    .min(height * 0.7)
+                    .min(width / text.len() as f32 * 1.35);
+                let _ = text_layout.SetFontSize(
+                    point_size,
+                    DWRITE_TEXT_RANGE {
+                        startPosition: 0,
+                        length: text.len() as u32,
+                    },
+                );
+                self.brush.SetColor(&color(0xffffff, 1.0));
+                context.DrawTextLayout(
+                    Vector2 { X: x, Y: y },
+                    &text_layout,
+                    &self.brush,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                );
             }
         }
     }

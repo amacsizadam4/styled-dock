@@ -6,8 +6,10 @@ use std::path::Path;
 use windows::Win32::Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+use windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, Error, PWSTR, Result};
 
@@ -22,11 +24,13 @@ thread_local! {
     static KNOWN_WINDOWS: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) };
 }
 
-pub struct Watcher(Vec<HWINEVENTHOOK>, HWND);
+pub struct Watcher(Vec<HWINEVENTHOOK>, HWND, Option<IVirtualDesktopManager>);
 
 impl Watcher {
     pub fn new(dock: HWND, fullscreen: bool) -> Result<Self> {
-        let mut watcher = Self(Vec::new(), dock);
+        let virtual_desktop =
+            unsafe { CoCreateInstance(&VirtualDesktopManager, None, CLSCTX_INPROC_SERVER).ok() };
+        let mut watcher = Self(Vec::new(), dock, virtual_desktop);
         SHELL_MESSAGE.set(unsafe { RegisterWindowMessageW(windows::core::w!("SHELLHOOK")) });
         unsafe {
             RegisterShellHookWindow(dock).ok()?;
@@ -68,7 +72,10 @@ impl Watcher {
 
     pub fn snapshot(&self) -> Vec<App> {
         NOTIFICATION.with(|state| state.set((state.get().0, false)));
-        let mut scan = Scan::default();
+        let mut scan = Scan {
+            desktop: self.2.as_ref(),
+            ..Default::default()
+        };
         let _ = unsafe { EnumWindows(Some(collect_window), LPARAM((&raw mut scan) as isize)) };
         KNOWN_WINDOWS.with_borrow_mut(|known| {
             known.clear();
@@ -162,7 +169,8 @@ struct Identity {
 }
 
 #[derive(Default)]
-struct Scan {
+struct Scan<'a> {
+    desktop: Option<&'a IVirtualDesktopManager>,
     identities: HashMap<u32, Option<Identity>>,
     apps: Vec<App>,
 }
@@ -176,8 +184,12 @@ pub struct App {
 }
 
 unsafe extern "system" fn collect_window(hwnd: HWND, data: LPARAM) -> BOOL {
-    let scan = unsafe { &mut *(data.0 as *mut Scan) };
+    let scan = unsafe { &mut *(data.0 as *mut Scan<'_>) };
     if let Some((pid, title)) = window_info(hwnd)
+        && !scan.desktop.is_some_and(|desktop| {
+            unsafe { desktop.IsWindowOnCurrentVirtualDesktop(hwnd) }
+                .is_ok_and(|current| !current.as_bool())
+        })
         && let Some(mut identity) = scan
             .identities
             .entry(pid)

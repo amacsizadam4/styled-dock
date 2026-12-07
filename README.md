@@ -1,6 +1,6 @@
 # Styled Dock
 
-A macOS-inspired dock for Windows. **v1.7.0**
+A macOS-inspired dock for Windows. **v1.8.0**
 
 Styled Dock combines an app dock with a small status bar for sound, Wi-Fi,
 battery, time, and other Windows controls.
@@ -46,6 +46,7 @@ to be an expert to contribute.
 - Start and Search on the far left by default; drag them wherever you prefer.
 - Recent Downloads with file dragging, Windows right-click actions, and Show in folder.
 - Sound, network, battery, clock, and quick settings in the top bar.
+- Optional Disk Activity and Network Activity items with live rates and separate panels.
 - Light/dark appearance, hover zoom, and optional auto-hide.
 - First-time setup, English/Turkish UI, and optional Windows startup.
 - Optional Windows taskbar hiding, with quit and recovery controls.

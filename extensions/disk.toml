@@ -1,0 +1,6 @@
+api = 1
+id = "styled-dock.disk"
+name = "Disk Activity"
+name_tr = "Disk etkinliği"
+executable = "styled-dock.exe"
+interval_seconds = 5

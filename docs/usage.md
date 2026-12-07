@@ -74,12 +74,14 @@ the remaining validation limits.
   restores the taskbar watchdog's saved state. The restore-and-quit action also
   exits the dock.
 - Ctrl+Alt+D opens the app menu; Ctrl+Alt+S opens Quick Settings. Use arrows,
-  Tab, Enter, and Escape within menus. Shortcuts already claimed by another app
-  are left alone. These are additional dock shortcuts; native Win+number still
-  refers to Explorer's pins.
+  Tab, Enter, and Escape within menus. In **Settings → Shortcuts**, you can opt in
+  to Win+number for pinned apps. Settings reports any keys Windows would not
+  let Styled Dock register.
 - Quick Settings puts brightness (on supported displays) and volume sliders
   beside network, Bluetooth, and power controls. Enable **Show app tray icons**
   in Settings → Display to mirror app icons and show their list in Quick Settings.
+- Enable **Disk Activity** or **Network Activity** in **Settings → Extensions**
+  to see live rates in the top bar. Select either item to open its panel.
 - Sound → Choose sound output opens Windows 11's native output selector using
   Win+Ctrl+V. Sound Settings remains available on other versions.
 - Settings → Pinned Apps → Installed apps opens a searchable Windows app picker.
@@ -113,14 +115,13 @@ taskbars, so the watchdog cannot immediately hide them again.
 
 ## Remaining replacement work
 
-See [the roadmap](roadmap.md) for the complete parity checklist. This build does not yet
-complete assistive-technology verification, Win+number remapping,
-progress/overlay badges, or simultaneous docks on
-multiple monitors. Tray mirroring still uses an undocumented Windows protocol;
+See [the roadmap](roadmap.md) for assistive-technology verification, broader
+progress and overlay compatibility, and simultaneous docks on multiple
+monitors. Tray mirroring still uses an undocumented Windows protocol;
 initial discovery depends on app registration. Taskbar suppression targets the
 dock's selected display; Explorer's auto-hide preference remains global.
 
-## Jump Lists and app identities (unreleased)
+## Jump Lists and app identities
 
 Right-click an app to see its available Recent items, tasks, and custom categories.
 Availability depends on what the app publishes to Windows. The dock preloads lists
@@ -146,6 +147,30 @@ Existing pins that point directly to a browser executable still launch that brow
 unpin an old incorrectly identified web app and pin its separate running entry.
 Apps that provide neither a registered AppsFolder target nor valid relaunch
 information may be identifiable but cannot yet be reliably relaunched.
+
+## App badges
+
+A red dot on an app icon means Windows Notification Center has a pending toast
+for its AppUserModelID. Dismissing one toast leaves the dot while other toasts
+for that app remain. Styled Dock reads app identities only and refreshes within
+about two seconds. It leaves notification content and dismissal to Windows.
+Use **Windows notification access…** in the Styled Dock tray menu to manage
+the Windows permission.
+
+An unread number uses an app-reported count. Apps and local integrations can
+publish counts by atomically replacing `unread.toml` beside the active
+`config.toml`. Use the full AppsFolder target for an app with an AppUserModelID,
+or the full executable path for a group identified by its executable.
+
+```toml
+'shell:AppsFolder\YourCompany.Mail_123456789abcd!App' = 12
+```
+
+Publish the latest count, including zero when it is cleared. Removing an entry
+or the file also clears its count. The dock displays counts above 99 as **99+**.
+Apps that publish only Windows toasts get dots. The amber window-attention
+indicator below the icon, the notification dot, and the unread number can each
+change independently.
 
 ## Updates
 

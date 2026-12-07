@@ -24,11 +24,12 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Error, HSTRING, Result, w};
 
 use crate::animation::{Activation, Animation};
-use crate::config::{self, DockEdge, Pin, Source};
+use crate::config::{self, Pin, Source};
 use crate::layout::{Bounds, DockSize, Layout, Scene};
 use crate::placement::{
     Placement, WM_APPBAR, WM_DESKTOP_RESUMED, WM_FULLSCREEN_CHECK, WM_REPOSITION, WM_SHELL_RESTART,
 };
+use crate::platform::app_badges::{Monitor as BadgeMonitor, WM_BADGES_CHANGED};
 use crate::popup::Popup;
 use crate::render::Renderer;
 use crate::settings::{self, SettingsWindow, WM_SETTINGS_OPEN, WM_SETTINGS_SAVED};
@@ -38,6 +39,15 @@ use crate::topbar::{Action, TopBar};
 use crate::watcher::{self, WM_APPS_CHANGED, Watcher};
 
 use super::file_drag::{self, DropTarget, Dwell, Hover, WM_FILE_DRAG};
+use super::hotkeys::DockHotkeys;
+pub(crate) use super::items::DockItem;
+#[cfg(test)]
+use super::items::shortcut_placement;
+use super::items::{
+    accessible_name, app_divider, dock_items, dock_system_action, move_item, save_dock_pins,
+    window_summary,
+};
+use super::menu::{MenuAction, dock_menu};
 use super::window_picker::{DragHit, Input as PickerInput, Mode as PickerMode, Picker};
 
 const WM_RENDER_DOCK: u32 = WM_APP + 1;
@@ -50,46 +60,6 @@ const FILE_DWELL_TICK_MS: u32 = 32;
 const APP_DWELL: Duration = Duration::from_millis(550);
 const PREVIEW_DWELL: Duration = Duration::from_millis(350);
 const PICKER_CROSSING: Duration = Duration::from_millis(400);
-
-struct DockHotkeys {
-    hwnd: HWND,
-    registered: Vec<i32>,
-}
-impl DockHotkeys {
-    fn new(hwnd: HWND) -> Self {
-        use windows::Win32::UI::Input::KeyboardAndMouse::*;
-        let registered = [
-            (1, b'D'),
-            (2, b'S'),
-            (3, b'F'),
-            (4, b'B'),
-            (5, 0x22),
-            (6, 0x21),
-        ]
-        .into_iter()
-        .filter_map(|(id, key)| unsafe {
-            RegisterHotKey(
-                Some(hwnd),
-                id,
-                MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
-                key as u32,
-            )
-            .is_ok()
-            .then_some(id)
-        })
-        .collect();
-        Self { hwnd, registered }
-    }
-}
-impl Drop for DockHotkeys {
-    fn drop(&mut self) {
-        for &id in &self.registered {
-            let _ = unsafe {
-                windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey(Some(self.hwnd), id)
-            };
-        }
-    }
-}
 
 #[derive(Default)]
 struct HoverLabel {
@@ -137,38 +107,6 @@ impl HoverLabel {
 }
 thread_local! {
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
-}
-
-pub(crate) struct DockItem {
-    pub pin: Pin,
-    pub windows: Vec<HWND>,
-    pub(crate) pinned: bool,
-}
-
-impl DockItem {
-    fn movable(&self) -> bool {
-        !self.utility() || matches!(self.pin.target.as_str(), "dock:Start" | "dock:Search")
-    }
-    pub(crate) fn utility(&self) -> bool {
-        matches!(
-            self.pin.target.as_str(),
-            "dock:Start"
-                | "dock:Search"
-                | "dock:TaskView"
-                | "shell:Downloads"
-                | "shell:RecycleBinFolder"
-        )
-    }
-}
-fn app_divider(items: &[DockItem]) -> Option<usize> {
-    let last_pin = items
-        .iter()
-        .rposition(|item| item.pinned && !item.utility())?;
-    items
-        .iter()
-        .enumerate()
-        .skip(last_pin + 1)
-        .find_map(|(index, item)| (!item.pinned && !item.utility()).then_some(index))
 }
 
 struct Press {
@@ -245,143 +183,6 @@ impl Press {
     }
 }
 
-fn dock_system_action(target: &str) -> Option<crate::system::SystemAction> {
-    match target {
-        "dock:Start" => Some(crate::system::SystemAction::Start),
-        "dock:Search" => Some(crate::system::SystemAction::Search),
-        "dock:TaskView" => Some(crate::system::SystemAction::TaskView),
-        _ => None,
-    }
-}
-
-fn dock_items(
-    pins: &[Pin],
-    shortcuts: &HashMap<String, String>,
-    apps: Vec<watcher::App>,
-    previous: &[DockItem],
-    dock: config::Dock,
-) -> Vec<DockItem> {
-    let mut items: Vec<_> = pins
-        .iter()
-        .cloned()
-        .map(|pin| DockItem {
-            pin,
-            windows: Vec::new(),
-            pinned: true,
-        })
-        .collect();
-    for app in apps {
-        let index = pins
-            .iter()
-            .position(|pin| {
-                watcher::key(&pin.target) == watcher::key(&app.target)
-                    || watcher::matches(&pin.target, &app)
-            })
-            .or_else(|| {
-                pins.iter().position(|pin| {
-                    shortcuts
-                        .get(&pin.target)
-                        .is_some_and(|target| watcher::matches(target, &app))
-                })
-            });
-        if let Some(index) = index {
-            items[index].windows.extend(app.windows);
-        } else {
-            items.push(DockItem {
-                pin: Pin {
-                    name: app.name,
-                    target: app.target,
-                },
-                windows: app.windows,
-                pinned: false,
-            });
-        }
-    }
-    // Keep the user's order through focus changes and append newly opened apps.
-    items.sort_by_key(|item| {
-        (
-            !item.pinned,
-            previous
-                .iter()
-                .position(|old| old.pin.target == item.pin.target)
-                .unwrap_or(usize::MAX),
-        )
-    });
-    for item in items.iter_mut().filter(|item| !item.pinned) {
-        if let Some(old) = previous
-            .iter()
-            .find(|old| old.pin.target == item.pin.target)
-        {
-            item.pin.name.clone_from(&old.pin.name);
-        }
-    }
-    for (name, target, enabled) in [
-        (
-            crate::i18n::text("Downloads"),
-            "shell:Downloads",
-            dock.show_downloads,
-        ),
-        (
-            crate::i18n::text("Recycle Bin"),
-            "shell:RecycleBinFolder",
-            true,
-        ),
-    ] {
-        if !enabled {
-            continue;
-        }
-        items.push(DockItem {
-            pin: Pin {
-                name: name.into(),
-                target: target.into(),
-            },
-            windows: Vec::new(),
-            pinned: false,
-        });
-    }
-    let mut shortcuts = vec![
-        (
-            crate::i18n::text("Start menu"),
-            "dock:Start",
-            dock.show_start,
-            dock.start_position,
-            usize::from(dock.search_first),
-        ),
-        (
-            crate::i18n::text("Windows Search"),
-            "dock:Search",
-            dock.show_search,
-            dock.search_position,
-            usize::from(!dock.search_first),
-        ),
-        (
-            crate::i18n::text("Task View"),
-            "dock:TaskView",
-            dock.show_task_view,
-            0,
-            2,
-        ),
-    ];
-    shortcuts.sort_by_key(|item| (item.3, item.4));
-    for (inserted, (name, target, _, position, _)) in
-        shortcuts.into_iter().filter(|item| item.2).enumerate()
-    {
-        let index = position.saturating_add(inserted).min(items.len());
-        items.insert(
-            index,
-            DockItem {
-                pin: Pin {
-                    name: name.into(),
-                    target: target.into(),
-                },
-                windows: Vec::new(),
-                pinned: false,
-            },
-        );
-    }
-    items
-}
-
 enum Exit {
     Quit,
     Restart,
@@ -451,7 +252,7 @@ fn run_dock() -> Result<Exit> {
             Some(instance),
             None,
         )?;
-        let _hotkeys = DockHotkeys::new(hwnd);
+        let mut hotkeys = DockHotkeys::new(hwnd, dock_shortcuts.win_number);
         let accessible = crate::ui::accessibility::Surface::new(hwnd);
         windows::Win32::UI::Shell::DragAcceptFiles(hwnd, true);
         let file_target = match DropTarget::register(hwnd, hwnd, true) {
@@ -489,7 +290,25 @@ fn run_dock() -> Result<Exit> {
                 )
             })
             .transpose()?;
+        let config_source = Source::open().ok();
+        let extensions = config_source
+            .as_ref()
+            .and_then(|source| source.path.parent())
+            .map(|root| {
+                crate::extensions::Runtime::start(
+                    root.to_owned(),
+                    config.extensions.enabled,
+                    crate::i18n::language_code() == "tr",
+                )
+            });
+        if let (Some(bar), Some(extensions)) = (&mut topbar, &extensions) {
+            bar.extensions = extensions.snapshot.clone();
+        }
         let notification = crate::platform::notification::Notification::new(hwnd)?;
+        let badges = BadgeMonitor::start(
+            hwnd,
+            config_source.map(|source| source.path.with_file_name("unread.toml")),
+        );
         let mut layout = Layout::for_window(
             hwnd,
             pins.len()
@@ -508,6 +327,12 @@ fn run_dock() -> Result<Exit> {
         let mut jump_lists: HashMap<String, Vec<crate::platform::jump_list::Entry>> =
             HashMap::new();
         let mut items = dock_items(&pins, &shortcuts, Vec::new(), &[], dock_shortcuts);
+        hotkeys.sync_numbers(
+            items
+                .iter()
+                .filter(|item| item.pinned && !item.utility())
+                .count(),
+        );
         layout.divider = app_divider(&items);
         let mut hidden = settings.auto_hide;
         let mut animation = Animation::new(hidden, appearance);
@@ -613,13 +438,14 @@ fn run_dock() -> Result<Exit> {
                         }
                         let marker = drop.map(|(_, _, marker)| marker);
                         let summary = hovered.map(|index| window_summary(&items[index]));
+                        let badge_snapshot = badges.snapshot();
                         accessible.update(
                             items
                                 .iter()
                                 .zip(&scene.icons)
                                 .map(|(item, icon)| crate::ui::accessibility::Entry {
                                     key: item.pin.target.clone(),
-                                    name: format!("{} · {}", item.pin.name, window_summary(item)),
+                                    name: accessible_name(item, item.badge(&badge_snapshot)),
                                     bounds: RECT {
                                         left: (icon.x * layout.scale) as i32,
                                         top: (icon.y * layout.scale) as i32,
@@ -637,6 +463,7 @@ fn run_dock() -> Result<Exit> {
                             hovered.zip(summary.as_deref()),
                             dragging.map(|press| press.index),
                             accessible.focused(),
+                            &badge_snapshot,
                         )?;
                     }
                     continue;
@@ -675,6 +502,22 @@ fn run_dock() -> Result<Exit> {
                     }
                     if message.message == WM_HOTKEY {
                         drop(picker.take());
+                        if let Some(slot) = hotkeys.number_slot(message.wParam.0) {
+                            if let Some(item) = items
+                                .iter()
+                                .filter(|item| item.pinned && !item.utility())
+                                .nth(slot)
+                            {
+                                if matches!(
+                                    watcher::activate(&item.windows),
+                                    watcher::Activation::Missing
+                                ) {
+                                    send(Request::Launch(item.pin.clone()))?;
+                                }
+                                frame_pending = true;
+                            }
+                            continue;
+                        }
                         if matches!(message.wParam.0, 5 | 6) {
                             let foreground = GetForegroundWindow();
                             let owner = GetAncestor(foreground, GA_ROOTOWNER);
@@ -749,7 +592,9 @@ fn run_dock() -> Result<Exit> {
                                     send(Request::Launch(item.pin.clone()))?;
                                 }
                             }
-                        } else if let Some(bar) = &mut topbar {
+                        } else if message.wParam.0 == 2
+                            && let Some(bar) = &mut topbar
+                        {
                             match bar.keyboard_menu()? {
                                 Some(Action::System(action)) => send(Request::System(action))?,
                                 Some(Action::WindowsSettings(target)) => {
@@ -911,6 +756,10 @@ fn run_dock() -> Result<Exit> {
                             continue;
                         }
                         match message.message {
+                            WM_BADGES_CHANGED => {
+                                frame_pending = true;
+                                continue;
+                            }
                             WM_FILE_DRAG | WM_TIMER
                                 if message.message == WM_FILE_DRAG
                                     || message.wParam.0 == FILE_DWELL_TIMER =>
@@ -1021,6 +870,13 @@ fn run_dock() -> Result<Exit> {
                                     Some(Action::Settings) => {
                                         post_dock_message(hwnd, WM_SETTINGS_OPEN)
                                     }
+                                    Some(Action::NotificationAccess) => {
+                                        if !crate::platform::app_badges::request_access() {
+                                            send(Request::Settings(
+                                                "ms-settings:privacy-notifications",
+                                            ))?;
+                                        }
+                                    }
                                     Some(Action::Restore) => return Ok(Exit::Restore),
                                     Some(Action::Quit) => return Ok(Exit::Quit),
                                     None => {}
@@ -1078,6 +934,7 @@ fn run_dock() -> Result<Exit> {
                                             None,
                                             None,
                                             accessible.focused(),
+                                            &badges.snapshot(),
                                         )?;
                                     }
                                 }
@@ -1112,6 +969,9 @@ fn run_dock() -> Result<Exit> {
                                         item.and_then(|(_, item)| jump_lists.get(&item.pin.target))
                                             .map(Vec::as_slice)
                                             .unwrap_or(&[]),
+                                        &extensions.as_ref().map_or_else(Vec::new, |runtime| {
+                                            runtime.snapshot.entries()
+                                        }),
                                     )
                                 };
                                 cursor = None;
@@ -1125,6 +985,11 @@ fn run_dock() -> Result<Exit> {
                                 match choice {
                                     Ok(Some(MenuAction::Settings)) => {
                                         post_dock_message(hwnd, WM_SETTINGS_OPEN)
+                                    }
+                                    Ok(Some(MenuAction::Extension(id))) => {
+                                        if let Some(extensions) = &extensions {
+                                            extensions.action(id);
+                                        }
                                     }
                                     Ok(Some(MenuAction::Quit)) => return Ok(Exit::Quit),
                                     Ok(Some(MenuAction::Restore)) => return Ok(Exit::Restore),
@@ -1214,6 +1079,12 @@ fn run_dock() -> Result<Exit> {
                                 continue;
                             }
                             WM_APPS_CHANGED => {
+                                super::app_status::retain_live();
+                                hotkeys.sync_numbers(
+                                    pins.iter()
+                                        .filter(|pin| !super::items::utility(&pin.target))
+                                        .count(),
+                                );
                                 let updated = dock_items(
                                     &pins,
                                     &shortcuts,
@@ -1717,228 +1588,6 @@ fn hide_now(hwnd: HWND, delay_ms: u32) -> bool {
     unsafe { SetTimer(Some(hwnd), HIDE_TIMER, delay_ms, None) == 0 }
 }
 
-fn move_item(items: &mut [DockItem], from: usize, to: usize) {
-    if from < to {
-        items[from..=to].rotate_left(1);
-    } else {
-        items[to..=from].rotate_right(1);
-    }
-}
-
-fn save_dock_pins(pins: &mut Vec<Pin>, items: &[DockItem], dock: &mut config::Dock) -> Result<()> {
-    let updated: Vec<_> = items
-        .iter()
-        .filter(|item| item.pinned)
-        .map(|item| item.pin.clone())
-        .collect();
-    let placement = shortcut_placement(items, *dock);
-    if *pins != updated || placement != *dock {
-        Source::open()?.save_order(pins, &updated, Some(placement))?;
-        *pins = updated;
-        *dock = placement;
-    }
-    Ok(())
-}
-
-fn shortcut_placement(items: &[DockItem], dock: config::Dock) -> config::Dock {
-    let mut placement = dock;
-    let position = |target: &str| {
-        items
-            .iter()
-            .position(|item| item.pin.target == target)
-            .map(|index| {
-                items[..index]
-                    .iter()
-                    .filter(|item| dock_system_action(&item.pin.target).is_none())
-                    .count()
-            })
-    };
-    if let Some(position) = position("dock:Start") {
-        placement.start_position = position;
-    }
-    if let Some(position) = position("dock:Search") {
-        placement.search_position = position;
-    }
-    if let (Some(start), Some(search)) = (
-        items
-            .iter()
-            .position(|item| item.pin.target == "dock:Start"),
-        items
-            .iter()
-            .position(|item| item.pin.target == "dock:Search"),
-    ) {
-        placement.search_first = search < start;
-    }
-    placement
-}
-
-enum MenuAction {
-    Jump(crate::platform::jump_list::Entry),
-    CloseWindow(HWND),
-    Restore,
-    Launch(usize),
-    Focus(usize, HWND),
-    TogglePin(usize),
-    Settings,
-    Quit,
-    Startup,
-    Close(usize),
-    System(crate::system::SystemAction),
-}
-
-fn window_summary(item: &DockItem) -> String {
-    let count = item.windows.len();
-    if count == 0 {
-        return crate::i18n::text("Click to open").into();
-    }
-    let minimized = item
-        .windows
-        .iter()
-        .filter(|&&window| unsafe { IsIconic(window).as_bool() })
-        .count();
-    let label = if count == 1 {
-        crate::i18n::text("1 window").into()
-    } else {
-        crate::tr!("{count} windows", count = count)
-    };
-    if minimized > 0 {
-        crate::tr!(
-            "{label} · {minimized} minimized",
-            label = label,
-            minimized = minimized
-        )
-    } else {
-        label
-    }
-}
-
-fn dock_menu(
-    hwnd: HWND,
-    mut point: POINT,
-    edge: DockEdge,
-    item: Option<(usize, &DockItem)>,
-    can_pin: bool,
-    jumps: &[crate::platform::jump_list::Entry],
-) -> Result<Option<MenuAction>> {
-    unsafe { ClientToScreen(hwnd, &mut point).ok()? };
-    let mut menu = Popup::new(hwnd, 264)?;
-    if let Some((_, item)) = item {
-        menu.heading(&item.pin.name)?;
-        menu.detail(&window_summary(item))?;
-        menu.divider()?;
-        let mut section = "";
-        for (index, entry) in jumps.iter().take(40).enumerate() {
-            if entry.section != section {
-                section = &entry.section;
-                menu.heading(if entry.translate_section {
-                    crate::i18n::text(section)
-                } else {
-                    section
-                })?;
-            }
-            menu.action(0x6000 + index as u32, &entry.name)?;
-        }
-        if !jumps.is_empty() {
-            menu.divider()?;
-        }
-        for (index, &window) in item.windows.iter().enumerate() {
-            let mut title = watcher::title(window);
-            if unsafe { IsIconic(window).as_bool() } {
-                title.push_str(crate::i18n::text(" (minimized)"));
-            }
-            menu.action(index as u32 + 4, &title)?;
-            menu.action(
-                index as u32 + 0x8000,
-                &crate::tr!("Close {name}", name = title),
-            )?;
-        }
-        if !item.windows.is_empty() {
-            menu.action(
-                0x7001,
-                if item.windows.len() == 1 {
-                    crate::i18n::text("Close window")
-                } else {
-                    crate::i18n::text("Close all windows")
-                },
-            )?;
-            menu.divider()?;
-        }
-        menu.action(
-            1,
-            if item.windows.is_empty() {
-                crate::i18n::text("Open")
-            } else {
-                crate::i18n::text("Launch Again")
-            },
-        )?;
-        let label = if item.pinned {
-            crate::i18n::text("Unpin from Dock")
-        } else {
-            crate::i18n::text("Pin to Dock")
-        };
-        if !item.utility() {
-            menu.option(2, label, item.pinned || can_pin, false)?;
-        }
-        menu.divider()?;
-    }
-    menu.action(3, crate::i18n::text("Dock Settings…"))?;
-    if item.is_none() {
-        menu.option(
-            0x7007,
-            crate::i18n::text("Launch Styled Dock at sign-in"),
-            true,
-            crate::startup::enabled(),
-        )?;
-    }
-    menu.action(0x7002, crate::i18n::text("Task View"))?;
-    menu.action(0x7003, crate::i18n::text("Show desktop"))?;
-    menu.divider()?;
-    menu.action(
-        0x7005,
-        crate::i18n::text("Restore Windows taskbar and quit"),
-    )?;
-    menu.action(0x7006, crate::i18n::text("Quit Styled Dock"))?;
-    Ok(
-        match (
-            menu.track(
-                hwnd,
-                point,
-                TPM_RIGHTBUTTON
-                    | match edge {
-                        DockEdge::Bottom => TPM_BOTTOMALIGN,
-                        DockEdge::Left => TPM_LEFTALIGN | TPM_VCENTERALIGN,
-                        DockEdge::Right => TPM_RIGHTALIGN | TPM_VCENTERALIGN,
-                    },
-            ),
-            item,
-        ) {
-            (1, Some((index, _))) => Some(MenuAction::Launch(index)),
-            (2, Some((index, _))) => Some(MenuAction::TogglePin(index)),
-            (3, _) => Some(MenuAction::Settings),
-            (0x7007, None) => Some(MenuAction::Startup),
-            (0x7001, Some((index, _))) => Some(MenuAction::Close(index)),
-            (0x7002, _) => Some(MenuAction::System(crate::system::SystemAction::TaskView)),
-            (0x7003, _) => Some(MenuAction::System(crate::system::SystemAction::ShowDesktop)),
-            (0x7005, _) => Some(MenuAction::Restore),
-            (0x7006, _) => Some(MenuAction::Quit),
-            (choice, _) if (0x6000..0x6028).contains(&choice) => jumps
-                .get((choice - 0x6000) as usize)
-                .cloned()
-                .map(MenuAction::Jump),
-            (choice, Some((_, item))) if choice >= 0x8000 => item
-                .windows
-                .get(choice as usize - 0x8000)
-                .copied()
-                .map(MenuAction::CloseWindow),
-            (choice, Some((index, item))) if choice >= 4 => item
-                .windows
-                .get(choice as usize - 4)
-                .map(|&window| MenuAction::Focus(index, window)),
-            _ => None,
-        },
-    )
-}
-
 fn show_settings_error(hwnd: HWND, error: &Error) {
     show_dock_error(
         hwnd,
@@ -2063,6 +1712,9 @@ unsafe extern "system" fn window_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     if watcher::shell_message(message, wparam, lparam) {
+        if wparam.0 == HSHELL_WINDOWDESTROYED as usize {
+            super::app_status::forget(lparam);
+        }
         return LRESULT(0);
     }
     if message >= 0xc000 && message == TASKBAR_CREATED.get() {
@@ -2078,6 +1730,22 @@ unsafe extern "system" fn window_proc(
         WM_DRAWITEM if crate::ui::accessibility::owner_draw(hwnd, wparam) => LRESULT(1),
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_SYSCOMMAND if wparam.0 as u32 & 0xfff0 == SC_MINIMIZE => LRESULT(0),
+        WM_COPYDATA => match unsafe { super::app_status::receive(wparam, lparam) } {
+            Some(changed) => {
+                if changed {
+                    post_dock_message(hwnd, WM_RENDER_DOCK);
+                    let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+                }
+                LRESULT(1)
+            }
+            None => LRESULT(0),
+        },
+        WM_BADGES_CHANGED => {
+            // A native modal loop can dispatch the message instead of returning it
+            // to our loop. Invalidate so its next paint uses the latest snapshot.
+            let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+            LRESULT(0)
+        }
         WM_PAINT => {
             // Validate the update region here and keep rendering outside the window callback.
             let mut paint = PAINTSTRUCT::default();
@@ -2139,6 +1807,7 @@ fn post_dock_message(hwnd: HWND, message: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::DockEdge;
     use crate::layout::Bounds;
 
     #[test]
@@ -2449,12 +2118,29 @@ mod tests {
         assert!(browser.windows.is_empty());
         assert_eq!(whatsapp.windows.len(), 1);
         assert!(whatsapp.pinned);
+        assert_eq!(whatsapp.badge_key, watcher::key(id));
+        assert_ne!(browser.badge_key, whatsapp.badge_key);
         assert_eq!(
             items
                 .iter()
                 .filter(|item| item.pin.name == "WhatsApp")
                 .count(),
             1
+        );
+        let stopped = dock_items(
+            &pins,
+            &shortcuts,
+            Vec::new(),
+            &items,
+            config::Dock::default(),
+        );
+        assert_eq!(
+            stopped
+                .iter()
+                .find(|item| item.pin.name == "WhatsApp")
+                .unwrap()
+                .badge_key,
+            watcher::key(id)
         );
     }
     #[test]

@@ -1,6 +1,7 @@
 //! Status bar and network, audio, battery, and display controls.
 pub(crate) mod bar_render;
 pub(crate) mod bar_status;
+mod extensions;
 pub(crate) mod panels;
 
 use std::ops::Range;
@@ -82,6 +83,8 @@ pub struct TopBar {
     hovered: Option<BarIcon>,
     tracking: bool,
     tray: Option<crate::tray::Tray>,
+    pub(crate) extensions: crate::extensions::Snapshot,
+    activities: Vec<crate::extensions::Entry>,
 }
 
 impl TopBar {
@@ -156,6 +159,8 @@ impl TopBar {
             hovered: None,
             tracking: false,
             tray: None,
+            extensions: crate::extensions::Snapshot::default(),
+            activities: Vec::new(),
         };
         bar.init_input_tooltip(instance);
         bar.update(monitor)?;
@@ -388,7 +393,10 @@ impl TopBar {
             WM_REPOSITION => self.update(monitor)?,
             WM_PAINT => self.paint()?,
             WM_TIMER if message.wParam.0 == CLOCK_TIMER => self.tick(),
-            WM_TIMER if message.wParam.0 == INPUT_TIMER => self.refresh_input(),
+            WM_TIMER if message.wParam.0 == INPUT_TIMER => {
+                self.refresh_input();
+                self.refresh_activities();
+            }
             WM_TIMER if message.wParam.0 == HOVER_TIMER => {
                 self.paint()?;
                 if !self.renderer.animating(self.hovered) {
@@ -475,6 +483,9 @@ impl TopBar {
                         BarIcon::Active => self.active_menu(),
                         BarIcon::Battery => self.battery_menu(anchor),
                         BarIcon::Network => self.network_menu(anchor),
+                        BarIcon::DiskActivity | BarIcon::NetworkActivity => {
+                            self.activity_panel(icon, anchor)
+                        }
                         BarIcon::Input => self.input_menu(anchor),
                         BarIcon::Volume => self.volume_menu(anchor),
                         BarIcon::Clock => Ok(Some(Action::System(SystemAction::Notifications))),
@@ -699,6 +710,16 @@ impl TopBar {
                 .as_ref()
                 .map(|state| state.icons().collect())
                 .unwrap_or_default();
+            let activities: Vec<_> = self
+                .activities
+                .iter()
+                .filter_map(|entry| {
+                    Some((
+                        extensions::activity_icon(&entry.id)?,
+                        extensions::activity_label(entry),
+                    ))
+                })
+                .collect();
             self.hitboxes = self.renderer.paint(
                 (client.right as u32, client.bottom as u32),
                 self.dpi,
@@ -709,6 +730,7 @@ impl TopBar {
                     connection: self.network.primary(),
                     input: &self.input_text,
                     audio: self.volume,
+                    activities: &activities,
                     hovered: self.hovered,
                     tray: &icons,
                 },
@@ -723,6 +745,17 @@ impl TopBar {
                         BarIcon::System => ("system".into(), "Windows".into()),
                         BarIcon::Active => ("active".into(), self.active.clone()),
                         BarIcon::Network => ("network".into(), self.network.label().into()),
+                        BarIcon::DiskActivity | BarIcon::NetworkActivity => {
+                            let entry = self
+                                .activities
+                                .iter()
+                                .find(|entry| extensions::activity_icon(&entry.id) == Some(icon))
+                                .expect("activity hitbox requires an entry");
+                            (
+                                entry.id.clone(),
+                                extensions::accessible_activity_name(entry),
+                            )
+                        }
                         BarIcon::Input => (
                             "input".into(),
                             crate::tr!("Keyboard layout: {layout}", layout = self.input_name),
@@ -1337,11 +1370,15 @@ impl TopBar {
         if self.tray.is_some() {
             menu.action(90, crate::i18n::text("All app tray icons…"))?;
         }
+        if self.has_other_extensions() {
+            menu.action(95, crate::i18n::text("Extensions…"))?;
+        }
         let choice = self.track_controls(&menu, anchor, brightness.as_ref())?;
         self.apply_volume(choice)?;
         match choice {
             10 => self.network_menu(anchor),
             90 => self.tray_menu(anchor),
+            95 => self.extensions_panel(anchor),
             11 => self.bluetooth_menu(anchor),
             12 => self.display_menu(anchor),
             13 => Ok(Some(Action::WindowsSettings("ms-settings:quiethours"))),

@@ -13,7 +13,11 @@ src/
   config.rs           TOML loading, defaults, validation, and atomic saves
   i18n.rs             Extensible language registry, messages, and native captions
   dock/
-    window.rs         Dock input, app list, dragging, and context menus
+    window.rs         Dock window, messages, drag and picker coordination
+    items.rs          App grouping, pin order, utility entries, and accessible names
+    menu.rs           App and dock command menus and command selection
+    hotkeys.rs        Native hotkey registrations and conflict reporting
+    app_status.rs     Cooperative per-window progress and overlay reports
     window_picker.rs  Live window previews, picker layout, and input
     layout.rs         Icon positions, sizing, and hit testing
     animation.rs      Hover, launch, and reorder animation
@@ -24,16 +28,20 @@ src/
     bar_render.rs     Status-bar drawing
     bar_status.rs     Audio, battery, power-plan, and network status
     panels.rs         Wi-Fi, Bluetooth, and display controls
+    extensions.rs     Quick Settings status and extension panels
   ui/
-    settings.rs       Settings window
+    settings.rs       Settings window and native dialog state
+    settings/extensions.rs  Extension discovery and Settings bindings
     app_picker.rs     Searchable Windows installed-app picker
     accessibility.rs Native UIA/MSAA item providers and keyboard/pointer routing
     popup.rs          Shared menus, panels, sliders, and fonts
     theme.rs          Light/dark mode
     icons.rs          Vector control artwork
   platform/
-    watcher.rs        Finds app windows and watches desktop events
+    watcher.rs        Discovers current-desktop app windows and watches desktop events
+    interfaces.rs     Scoped IP Helper interface table used by status providers
     app_identity.rs   Window/shortcut AppIDs and durable hosted-app relaunch links
+    app_badges.rs     Notification Center snapshots and app-reported unread counts
     jump_list.rs      Worker-side Recent lists and read-only cached task loading
     shell.rs          Launches apps/files and extracts Windows icons
     files.rs          Native file context menus and drag data
@@ -46,6 +54,11 @@ src/
     hotspot.rs        Shared mobile hotspot state and bounded WinRT operations
     notification.rs   Styled Dock's own notification-area icon and menu
     system.rs         Windows shortcuts and session/power actions
+  extensions/
+    mod.rs            Bounded child-process sampling, action dispatch, and snapshots
+    manifest.rs       Manifest discovery, compatibility, and per-extension settings
+    samples.rs        Bundled network and logical-disk samplers using the public response
+extensions/           Embedded manifests for the optional examples
 assets/topbar/        SVG status icons embedded at build time
 resources/            Windows manifest, dialog layouts, and version metadata
 resources/locales/    Embedded English and Turkish message catalogs
@@ -65,6 +78,25 @@ available app identities, and groups them into dock entries. Clicking a running
 entry activates or minimizes a window. Right-clicking lists individual windows.
 Pinned entries are stored in TOML. Windows shell APIs resolve icons and launch
 desktop shortcuts or packaged apps.
+
+A single dock shows the configured pins on every virtual desktop. Its running
+items and window actions include windows on the current virtual desktop across
+all monitors. The watcher uses Windows' virtual desktop manager when available
+and always filters DWM-cloaked windows. Monitor selection moves the dock and its
+associated top bar, reservation, and taskbar lease. Pinned order and app identity remain global. Notification dots and unread counts follow the app
+identity for visible items, including closed pins. Progress and overlays
+aggregate only the visible item's eligible windows. Simultaneous docks remain
+gated on mixed-DPI display and Explorer recovery checks.
+
+The optional Win+number registrations follow the currently pinned app order,
+with Start, Search, and other utilities excluded. Settings reports the
+combinations rejected by Windows. The dock releases its registrations on exit.
+
+The badge worker refreshes Notification Center and the unread-count snapshot
+off the UI thread. It wakes the renderer only for changed state. Dock items use
+the same identity as their window group, including resolved shortcuts for
+closed pinned apps. Window attention continues to follow the shell hook's
+per-window state.
 
 ## Drawing and input
 
@@ -142,3 +174,12 @@ version, and exceed the installed version. Future releases must retain the start
 acknowledgement protocol. Prereleases and drafts are excluded. GitHub must supply
 the asset digest. The current trust boundary is GitHub/HTTPS; independent release
 signatures are not yet implemented. Development builds cannot self-update.
+
+## Extensions
+
+Discovery and sampling do not run inside either UI message loop. A supervisor
+starts enabled executables with a two-second deadline, caps their output, and
+places each invocation in a kill-on-close Windows job. The settings dialog and
+Quick Settings consume separate snapshots. A dock context menu action submits
+the selected extension ID to the supervisor. The worker owns child execution,
+and the dock owns the active job's lifetime. See [extension authoring](extensions.md).

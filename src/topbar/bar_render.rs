@@ -25,6 +25,8 @@ pub enum BarIcon {
     System,
     Active,
     Network,
+    NetworkActivity,
+    DiskActivity,
     Battery,
     Volume,
     Input,
@@ -48,13 +50,15 @@ const ART: [(BarIcon, &[u8]); 3] = [
     ),
 ];
 
-const STATUS_ORDER: [BarIcon; 6] = [
+const STATUS_ORDER: [BarIcon; 8] = [
     BarIcon::Clock,
     BarIcon::QuickSettings,
     BarIcon::Input,
     BarIcon::Volume,
     BarIcon::Battery,
     BarIcon::Network,
+    BarIcon::NetworkActivity,
+    BarIcon::DiskActivity,
 ];
 
 pub struct BarContents<'a> {
@@ -65,6 +69,7 @@ pub struct BarContents<'a> {
     pub connection: Option<Connection>,
     pub input: &'a str,
     pub audio: Option<(f32, bool)>,
+    pub activities: &'a [(BarIcon, &'a str)],
     pub hovered: Option<BarIcon>,
 }
 
@@ -131,6 +136,8 @@ impl BarRenderer {
                             BarIcon::Clock,
                             BarIcon::Battery,
                             BarIcon::Volume,
+                            BarIcon::DiskActivity,
+                            BarIcon::NetworkActivity,
                         ]
                         .into_iter()
                         .map(|icon| (icon, 0.0)),
@@ -254,6 +261,19 @@ impl BarRenderer {
             }
         );
         let battery_icon_width = ICON + if battery_plugged { 10.0 } else { 0.0 };
+        let activities = contents
+            .activities
+            .iter()
+            .map(|&(icon, label)| {
+                let layout = self.text_layout(label, width, height)?;
+                let mut metrics = DWRITE_TEXT_METRICS::default();
+                unsafe {
+                    layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                    layout.GetMetrics(&mut metrics)?;
+                }
+                Ok((icon, layout, ICON + LABEL_GAP + metrics.width.ceil()))
+            })
+            .collect::<Result<Vec<_>>>()?;
         let mut right = width - PADDING;
         let mut slots = Vec::with_capacity(STATUS_ORDER.len() + 1);
         let mut hitboxes = Vec::with_capacity(STATUS_ORDER.len() + 1);
@@ -269,11 +289,18 @@ impl BarRenderer {
                 BarIcon::Clock => clock_width,
                 BarIcon::Battery => battery_icon_width + battery_label_width,
                 BarIcon::Input => input_width,
+                BarIcon::DiskActivity | BarIcon::NetworkActivity => {
+                    let Some((_, _, width)) = activities.iter().find(|(key, _, _)| *key == icon)
+                    else {
+                        continue;
+                    };
+                    *width
+                }
                 _ => ICON,
             };
             let x = right - slot_width;
             if x - PADDING / 2.0 < PADDING * 1.5 + ICON {
-                break;
+                continue;
             }
             slots.push((icon, x, slot_width));
             hitboxes.push((icon, px(x - PADDING / 2.0)..px(right + PADDING / 2.0)));
@@ -332,6 +359,19 @@ impl BarRenderer {
         }
         for (icon, x, slot_width) in slots {
             self.tile(icon, x, slot_width, height);
+            if let Some((_, label, _)) = activities.iter().find(|(key, _, _)| *key == icon) {
+                let symbol = if icon == BarIcon::DiskActivity {
+                    Symbol::Drive
+                } else {
+                    Symbol::Network
+                };
+                unsafe {
+                    self.brush.SetColor(&color(0xf7f9ff, 1.0));
+                }
+                icons::draw_d2d(&self.surface.context, &self.brush, symbol, x, y, ICON, 1.5);
+                self.draw_text(label, x + ICON + LABEL_GAP);
+                continue;
+            }
             if matches!(icon, BarIcon::Input | BarIcon::Clock) {
                 let layout = if icon == BarIcon::Input {
                     &input

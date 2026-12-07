@@ -28,6 +28,8 @@ show_start = true
 show_search = true
 show_task_view = true
 show_downloads = true
+# Attempt to use Win+1 through Win+0 for the visible pinned app order.
+win_number = false
 # Positions count ordinary items before each shortcut; drag to change these.
 start_position = 0
 search_position = 0
@@ -54,6 +56,10 @@ launch_bounce = true
 auto_hide_delay_ms = 350 # 100-3000, applies in Auto-hide mode
 dock_opacity_percent = 78 # 0-100, background only
 top_bar_opacity_percent = 60 # 0-100, background only
+
+[extensions]
+# Enable through Settings, or list stable manifest IDs here.
+enabled = []
 
 [[pinned]]
 name = "File Explorer"

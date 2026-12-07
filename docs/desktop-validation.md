@@ -208,3 +208,42 @@ digest, URL, and PE architecture checks and is wired into Windows CI.
 Native config, localization, and Settings tests, offline PowerShell tests, the
 lifecycle smoke matrix, and English/Turkish page captures were pending when this
 record was written. Full download, install, and rollback testing was also pending.
+
+## Roadmap working-tree checks — 2026-12-07
+
+The logged-in desktop exposed one 150% display. The pre-change build passed all
+14 fullscreen smoke scenarios with taskbar hiding disabled. The updated build
+passed all 14 with taskbar hiding enabled, including duplicate launch,
+fullscreen entry/exit, quit, forced termination, and Explorer taskbar and
+work-area restoration. Desktop notifications were simulated by the diagnostic.
+Two later fullscreen reruns stopped when Windows declined to give foreground
+focus to the diagnostic window. The final taskbar-only run passed all 14
+scenarios on the same display.
+
+| Area | Result |
+| --- | --- |
+| Progress and overlays | Native fixture windows verified aggregation, overlay fallback after window exit, and explicit clear. A real 512 MiB Explorer copy completed before a progress capture. Edge wrote partial files for a throttled loopback transfer with the taskbar visible and hidden. The transfers did not provide a stable native readback channel and the browser completion rename was unverified. The copy and download fixtures were removed. |
+| App menus and files | Native app identity, hosted pin grouping, shortcut persistence, Jump List parsing, window cycle selection, OLE and dock tests passed. The existing file launch path opened a test PNG in packaged Paint and displayed its filename. WhatsApp Web and the temporary Edge profile appeared as separate dock entries alongside the earlier Edge session. Full Jump List task invocation, hosted pin and relaunch, and new mid-drag/focus checks are pending. |
+| Taskbar replacement | Settings displayed Windows registration conflicts for Win+1 and Win+2 with two pins. Windows' virtual desktop manager is used when available. Real desktop switches, real Explorer restarts, and mixed-DPI checks for this revision are pending. |
+| Extensions | Native Settings showed the bundled and user-authored manifests. Configure opened the disk extension's TOML file. The test provider was disabled in Settings, the restarted dock stopped sampling it, and its provider directory was removed from discovery. Slow and crashing workers were retried. A version-99 manifest was never invoked. With a slow sample in flight and taskbar hiding enabled, the dock exited gracefully in 836 ms and the worker exited. Both bundled providers emitted valid samples. The Quick Settings shortcut exposed the Extensions entry. The popup contents and optional dock action still need an interactive check. |
+
+Focused tests passed for dock, configuration, localization, Settings, app
+identity, Jump Lists, watcher, and extensions. Native-scale Settings captures
+showed the Win+number conflicts and extension controls. The UI inspection
+caught an untranslated resource caption and unhandled Settings control
+notifications, which were corrected and checked again in the running build.
+
+The following single-run debug measurements used the same floating dock
+configuration with the top bar enabled and taskbar hiding off. Startup is time
+until the process exposes a main window. Idle CPU is a five-second sample
+after a two-second settling period. Memory is the dock's working set.
+
+| Build | Window available | Idle CPU, one core | Working set |
+| --- | ---: | ---: | ---: |
+| Pre-change | 897 ms | 0.62% | 80.7 MiB |
+| Updated, providers disabled | 788 ms | 0.62% | 81.5 MiB |
+| Updated, both providers enabled | 821 ms | 0.94% | 81.3 MiB |
+
+The process samples exclude child sampler CPU and memory. Frame timing,
+reorder/hover measurements, and long-session results remain open. These
+one-off samples do not establish a performance gain.

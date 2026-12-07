@@ -1,6 +1,6 @@
 # Styled Dock status and roadmap
 
-Last implementation review: **2026-11-30**, against the v1.6.0 baseline and the
+Last implementation review: **2026-12-07**, against the v1.6.0 baseline and the
 unreleased working tree. Historical verification records retain their original dates.
 
 Styled Dock has a working dock and status-bar baseline. Full Windows taskbar
@@ -66,10 +66,11 @@ for the 100%/150% display pair.
 
 ## Development order
 
-### Next fix: Restore the pinned/unpinned divider
+### Pinned/unpinned divider
 
-- [ ] Restore the dock divider between pinned and unpinned apps. Verify on the
-  Windows desktop that it is visible at native scale when both groups are present.
+- [x] Verified the existing divider at native scale on Windows on 2026-12-06.
+  With the dock on the left edge, the divider was visible between pinned Clock
+  and unpinned running Microsoft Edge.
 
 ### Desktop integration verification — 2026-11-30
 
@@ -250,15 +251,19 @@ previews cancel correctly; and the visual checks show no clipping or unreadable 
 
 ### 5. Deepen taskbar replacement features
 
-- [ ] Verify the unreleased Jump List implementation: Recent destinations,
+- [ ] Verify the implemented Jump List features: Recent destinations,
   cached tasks/custom categories, and native task invocation. Pinned destinations
   and editing remain unsupported; the custom-cache reader is best effort.
-- [ ] Add app progress indicators and overlay/unread badges.
+- [x] Render Notification Center dots and app-reported unread counts. Draw
+  cooperating apps' per-window progress and overlays independently of badges.
+- [ ] Verify stock Explorer file-copy and Edge download progress while Explorer's
+  taskbar is visible and hidden. Windows exposes write-only taskbar setters;
+  Styled Dock's documented reporting interface currently requires cooperation.
 - [x] Add a live window picker for apps with multiple windows.
 - [ ] Verify the implemented Ctrl+Alt+Page Down/Page Up app-window cycling on
   the interactive desktop, including minimized windows and focus return.
 - [ ] Complete per-window identity and relaunch handling for browser profiles and
-  hosted apps. The unreleased watcher retains window AppIDs, preserves relaunch
+  hosted apps. The watcher retains window AppIDs, preserves relaunch
   metadata/profile arguments in shell links, and avoids executable-only matching
   for hosted apps. Real Edge/WhatsApp and other browser-profile checks remain open.
 - [x] Reveal app windows while hovering during a file drag. A dwell on a running
@@ -273,33 +278,42 @@ previews cancel correctly; and the visual checks show no clipping or unreadable 
   shell file data and OLE target callbacks.
 - [ ] Verify closing a window during the dwell, both executable and shortcut
   pinning separately, and browser profile and hosted-app targets. Native-scale
-  picker and divider captures remain pending.
-- [ ] Improve packaged-app file activation and verify complete file-drop workflows.
-- [ ] Define virtual-desktop behavior and display-specific window lists before
-  adding simultaneous docks on multiple monitors.
-- [ ] Consider optional Win+number mapping; today those keys still use Explorer's pins.
+  picker capture remains pending.
+- [ ] Verify complete packaged-app file-drop workflows. The existing shell
+  worker opened the chosen PNG in packaged Paint in a focused native check.
+- [x] Define the single-dock scope. Pins and app-level badges are shared;
+  running windows span monitors on the current virtual desktop.
+- [ ] Verify virtual-desktop switches and mixed-DPI recovery on the revised
+  implementation before adding simultaneous docks.
+- [x] Add opt-in, native Win+number registration with conflict reporting.
+  Windows rejected Win+1 and Win+2 in the two-pin native test. Verify
+  physical-key routing on builds that accept registrations.
 
 **Done when:** each added feature has an end-to-end Windows check, and app identity,
 display, and virtual-desktop rules are documented before expanding coverage.
 
 ### 6. Add plugin support
 
-- [ ] Define the first extension points for dock items/actions and status or Quick
-  Settings panels, and document which core services plugins can use.
-- [ ] Choose a plugin runtime and loading model; define a versioned API, manifest,
-  compatibility rules, and plugin-owned configuration before implementing a loader.
-- [ ] Add plugin discovery and Settings controls to enable, disable, and configure
-  extensions; report loading failures with a clear recovery path.
-- [ ] Define plugin lifecycle, resource cleanup, and failure handling so a slow or
-  failed extension does not block core dock interaction or taskbar recovery.
-- [ ] Include localization and accessibility requirements in extension points,
-  and provide a small example plugin with authoring documentation.
-
+- [x] Add a versioned executable status contract, stable IDs, optional dock
+  actions and read-only Quick Settings panels.
+- [x] Discover providers and manage enablement and per-provider settings in
+  Settings. Ship optional network and drive activity examples.
+- [x] Keep execution off the UI thread with bounded updates, process deadlines,
+  and kill-on-close jobs.
+- [x] Exercise native discovery, enable/disable, per-extension configuration,
+  restart, removal, and failure isolation with slow, crashing, and incompatible
+  providers. The [validation record](desktop-validation.md) lists the remaining
+  popup and locale checks. The [extension guide](extensions.md) documents v1.
 **Done when:** the example plugin can be discovered, configured, enabled, disabled,
 and removed; compatibility and failure cases are verified; and core behavior
 continues to work with plugins disabled. Runtime and distribution choices remain open.
 
 ### 7. Optimize the existing code and structure — after missing features
+
+The current slice extracts app grouping and ordering, dock commands and
+registrations, extension status providers, and extension Settings bindings.
+The [architecture map](architecture.md) describes the resulting ownership.
+
 
 Use the completed feature set to guide a focused refactoring and profiling pass.
 Small structural changes needed by earlier features can happen in those phases;

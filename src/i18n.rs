@@ -109,6 +109,10 @@ macro_rules! tr {
     };
 }
 
+pub(crate) fn language_code() -> &'static str {
+    LANGUAGES[ACTIVE.load(Ordering::Relaxed)].code
+}
+
 pub fn locale() -> HSTRING {
     HSTRING::from(LANGUAGES[ACTIVE.load(Ordering::Relaxed)].locale)
 }

@@ -25,6 +25,12 @@ use crate::icons::{self, Symbol};
 use crate::placement::display_names;
 use crate::popup::{self, ACCENT, Font, INK, LINE, MUTED, PANEL, SELECTED, SIDEBAR};
 
+mod extensions;
+use extensions::{
+    Bindings as ExtensionBindings, ID_EXT_CONFIGURE, ID_EXT_ENABLED, ID_EXT_REFRESH, ID_EXT_STATUS,
+    ID_EXTENSIONS,
+};
+
 pub const WM_SETTINGS_OPEN: u32 = WM_APP + 20;
 pub const WM_SETTINGS_SAVED: u32 = WM_APP + 21;
 pub const WM_SETTINGS_PREVIEW: u32 = WM_APP + 22;
@@ -93,6 +99,8 @@ const ID_TOP_BAR_AUTO_HIDE: i32 = 162;
 const ID_GENERAL_LOGOS: i32 = 163;
 const ID_TASK_VIEW: i32 = 164;
 const ID_BRAND_ICON: i32 = 165;
+const ID_WIN_NUMBER: i32 = 166;
+const ID_WIN_NUMBER_STATUS: i32 = 167;
 const NAVIGATION_SURFACE: COLORREF = popup::rgb(0xe8edf5);
 const DOCK_LOGO: u16 = 301;
 const WINDOWS_LOGO: u16 = 302;
@@ -106,7 +114,7 @@ const APPEARANCE_SLIDERS: [(i32, i32, u32, u32); 4] = [
 const COMBO_BOXES: [i32; 5] = [ID_LANGUAGE, ID_DISPLAY, ID_DOCK_EDGE, ID_MODE, ID_THEME];
 const DOCK_EDGES: [&str; 3] = ["Bottom", "Left", "Right"];
 
-const PAGES: [(&str, &str, &str, &[i32]); 7] = [
+const PAGES: [(&str, &str, &str, &[i32]); 8] = [
     (
         "General",
         "General Settings",
@@ -182,7 +190,14 @@ const PAGES: [(&str, &str, &str, &[i32]); 7] = [
         "Shortcuts",
         "Dock Shortcuts",
         "Choose which Windows shortcuts appear in the dock.",
-        &[ID_START, ID_SEARCH, ID_TASK_VIEW, ID_DOWNLOADS],
+        &[
+            ID_START,
+            ID_SEARCH,
+            ID_TASK_VIEW,
+            ID_DOWNLOADS,
+            ID_WIN_NUMBER,
+            ID_WIN_NUMBER_STATUS,
+        ],
     ),
     (
         "Pinned Apps",
@@ -217,6 +232,18 @@ const PAGES: [(&str, &str, &str, &[i32]); 7] = [
             ID_RELEASE_NOTES,
         ],
     ),
+    (
+        "Extensions",
+        "Extensions",
+        "Manage optional dock actions and Quick Settings panels.",
+        &[
+            ID_EXTENSIONS,
+            ID_EXT_ENABLED,
+            ID_EXT_CONFIGURE,
+            ID_EXT_REFRESH,
+            ID_EXT_STATUS,
+        ],
+    ),
 ];
 
 const PAGE_ICONS: [Symbol; PAGES.len()] = [
@@ -227,6 +254,7 @@ const PAGE_ICONS: [Symbol; PAGES.len()] = [
     Symbol::Shortcut,
     Symbol::Pin,
     Symbol::Update,
+    Symbol::Grid,
 ];
 
 // Card edges and row dividers in dialog units, aligned to the resource controls.
@@ -235,9 +263,10 @@ const PAGE_SURFACES: [(i32, &[i32]); PAGES.len()] = [
     (231, &[138, 195]),
     (218, &[91, 193]),
     (216, &[157]),
-    (187, &[93, 123, 153]),
+    (237, &[93, 123, 153, 181]),
     (223, &[142]),
     (230, &[89, 149]),
+    (225, &[149, 178]),
 ];
 
 pub struct SettingsWindow {
@@ -258,6 +287,7 @@ impl SettingsWindow {
             source,
             config,
             displays: Vec::new(),
+            extensions: ExtensionBindings::default(),
             skin: None,
             logos: None,
             saved: false,
@@ -362,6 +392,7 @@ struct State {
     source: Source,
     config: Config,
     displays: Vec<String>,
+    extensions: ExtensionBindings,
     skin: Option<SettingsSkin>,
     logos: Option<SettingsLogos>,
     saved: bool,
@@ -653,6 +684,7 @@ impl State {
     }
 
     fn fill(&mut self, hwnd: HWND) {
+        self.extensions.bind(hwnd, &self.config.extensions.enabled);
         control_message(hwnd, ID_LANGUAGE, CB_RESETCONTENT, 0, 0);
         add_text(
             hwnd,
@@ -723,6 +755,7 @@ impl State {
             (ID_SEARCH, self.config.dock.show_search),
             (ID_TASK_VIEW, self.config.dock.show_task_view),
             (ID_DOWNLOADS, self.config.dock.show_downloads),
+            (ID_WIN_NUMBER, self.config.dock.win_number),
             (ID_TOP_BAR, self.config.top_bar.enabled),
             (ID_TOP_BAR_AUTO_HIDE, self.config.top_bar.auto_hide),
             (ID_TRAY, self.config.top_bar.show_tray),
@@ -775,6 +808,15 @@ impl State {
 
     fn translate(&self, hwnd: HWND) {
         crate::i18n::translate_captions(&self.captions);
+        let hotkey_status = match crate::dock::hotkeys::conflicts() {
+            Some(keys) if !keys.is_empty() => {
+                crate::tr!("Win shortcuts unavailable: {keys}", keys = keys)
+            }
+            Some(_) => crate::i18n::text("Windows accepted all Win+number shortcuts.").into(),
+            None => crate::i18n::text("Win+number availability is checked at dock startup.").into(),
+        };
+        set_text(hwnd, ID_WIN_NUMBER_STATUS, &hotkey_status);
+        self.extensions.bind(hwnd, &self.config.extensions.enabled);
         set_text(
             hwnd,
             ID_VERSION,
@@ -954,6 +996,7 @@ impl State {
         self.config.dock.show_search = checked(hwnd, ID_SEARCH);
         self.config.dock.show_task_view = checked(hwnd, ID_TASK_VIEW);
         self.config.dock.show_downloads = checked(hwnd, ID_DOWNLOADS);
+        self.config.dock.win_number = checked(hwnd, ID_WIN_NUMBER);
         self.config.top_bar.enabled = checked(hwnd, ID_TOP_BAR);
         self.config.top_bar.auto_hide = checked(hwnd, ID_TOP_BAR_AUTO_HIDE);
         self.config.top_bar.show_tray = checked(hwnd, ID_TRAY);
@@ -1059,6 +1102,12 @@ impl State {
                 self.translate(hwnd);
                 preview_controls(hwnd);
             }
+            ID_EXTENSIONS => self.extensions.bind(hwnd, &self.config.extensions.enabled),
+            ID_EXT_ENABLED => self
+                .extensions
+                .toggle(hwnd, &mut self.config.extensions.enabled)?,
+            ID_EXT_CONFIGURE => self.extensions.configure(hwnd)?,
+            ID_EXT_REFRESH => self.extensions.scan(hwnd, &self.source.path),
             ID_PINS => self.select(hwnd),
             ID_BROWSE => browse(hwnd)?,
             ID_INSTALLED => {
@@ -1333,12 +1382,19 @@ unsafe extern "system" fn dialog_proc(
             unsafe {
                 SetTimer(Some(hwnd), 904, 1000, None);
             }
+            state.extensions.scan(hwnd, &state.source.path);
             state.fill(hwnd);
             state.translate(hwnd);
             1
         }
         WM_TIMER if wparam.0 == 904 => {
             set_text(hwnd, ID_UPDATE_STATUS, &crate::platform::update::status());
+            let data = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut State;
+            if let Some(state) = unsafe { data.as_mut() } {
+                state
+                    .extensions
+                    .poll(hwnd, &state.config.extensions.enabled);
+            }
             1
         }
         WM_NCDESTROY => {
@@ -1541,8 +1597,12 @@ unsafe extern "system" fn dialog_proc(
                     | ID_CHECK_UPDATE
                     | ID_INSTALL_UPDATE
                     | ID_RELEASE_NOTES
+                    | ID_EXT_ENABLED
+                    | ID_EXT_CONFIGURE
+                    | ID_EXT_REFRESH
             );
-            if !(button && code == BN_CLICKED || id == ID_PINS && code == LBN_SELCHANGE) {
+            let selection = matches!(id, ID_PINS | ID_EXTENSIONS) && code == LBN_SELCHANGE;
+            if !(button && code == BN_CLICKED || selection) {
                 return 0;
             }
             let data = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut State;

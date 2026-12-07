@@ -9,6 +9,7 @@ use windows::core::Result;
 pub const WM_NOTIFY_ICON: u32 = WM_APP + 35;
 pub enum Action {
     Settings,
+    NotificationAccess,
     Restore,
     Quit,
 }
@@ -56,11 +57,13 @@ impl Notification {
         let mut menu = crate::popup::Popup::new(self.0.hWnd, 300)?;
         menu.heading("Styled Dock")?;
         menu.action(1, crate::i18n::text("Dock Settings…"))?;
+        menu.action(4, crate::i18n::text("Windows notification access…"))?;
         menu.action(2, crate::i18n::text("Restore Windows taskbar and quit"))?;
         menu.action(3, crate::i18n::text("Quit Styled Dock"))?;
         Ok(
             match menu.track(self.0.hWnd, point, TPM_RIGHTBUTTON | TPM_BOTTOMALIGN) {
                 1 => Some(Action::Settings),
+                4 => Some(Action::NotificationAccess),
                 2 => Some(Action::Restore),
                 3 => Some(Action::Quit),
                 _ => None,

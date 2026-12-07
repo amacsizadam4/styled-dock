@@ -296,19 +296,10 @@ impl NetworkStatus {
     }
 
     pub fn read() -> Self {
-        let mut table = null_mut();
-        if unsafe { GetIfTable2(&mut table) }.0 != 0 || table.is_null() {
-            return Self::default();
-        }
-        unsafe {
-            let rows = std::slice::from_raw_parts(
-                (&raw const (*table).Table).cast::<MIB_IF_ROW2>(),
-                (*table).NumEntries as usize,
-            );
-            let status = Self::from_interfaces(rows, &default_route_interfaces());
-            FreeMibTable(table.cast());
-            status
-        }
+        crate::platform::interfaces::with_interfaces(|rows| {
+            Self::from_interfaces(rows, &default_route_interfaces())
+        })
+        .unwrap_or_default()
     }
 }
 

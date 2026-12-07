@@ -1,0 +1,6 @@
+api = 1
+id = "styled-dock.network"
+name = "Network Activity"
+name_tr = "Ağ etkinliği"
+executable = "styled-dock.exe"
+interval_seconds = 5

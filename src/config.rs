@@ -30,6 +30,14 @@ pub struct Config {
     pub top_bar: TopBar,
     #[serde(default)]
     pub appearance: Appearance,
+    #[serde(default)]
+    pub extensions: Extensions,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Extensions {
+    pub enabled: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -62,6 +70,7 @@ pub struct Dock {
     pub show_search: bool,
     pub show_task_view: bool,
     pub show_downloads: bool,
+    pub win_number: bool,
     pub start_position: usize,
     pub search_position: usize,
     pub search_first: bool,
@@ -74,6 +83,7 @@ impl Default for Dock {
             show_search: true,
             show_task_view: true,
             show_downloads: true,
+            win_number: false,
             start_position: 0,
             search_position: 0,
             search_first: false,
@@ -387,9 +397,22 @@ impl Source {
             ("show_start", config.dock.show_start),
             ("show_search", config.dock.show_search),
             ("show_task_view", config.dock.show_task_view),
+            ("win_number", config.dock.win_number),
             ("show_downloads", config.dock.show_downloads),
         ] {
             put(&mut document["dock"][key], value(enabled));
+        }
+        if !config.extensions.enabled.is_empty() || document.contains_key("extensions") {
+            if !document.contains_key("extensions") {
+                document["extensions"] = Item::Table(Table::new());
+            }
+            let enabled: Array = config
+                .extensions
+                .enabled
+                .iter()
+                .map(String::as_str)
+                .collect();
+            put(&mut document["extensions"]["enabled"], value(enabled));
         }
         let placement = &config.placement;
         if !document.contains_key("placement") {
@@ -917,10 +940,12 @@ target = '%WINDIR%\explorer.exe'
             draft.top_bar.show_tray = false;
             draft.top_bar.auto_hide = true;
             draft.placement.edge = DockEdge::Right;
+            draft.extensions.enabled = vec!["styled-dock.disk".into(), "example.clock".into()];
             draft.dock = Dock {
                 show_start: false,
                 show_search: true,
                 show_task_view: false,
+                win_number: true,
                 show_downloads: false,
                 start_position: 5,
                 search_position: 2,
@@ -932,6 +957,7 @@ target = '%WINDIR%\explorer.exe'
             assert!(saved.general.setup_completed);
             assert_eq!(saved.appearance, draft.appearance);
             assert_eq!(saved.dock, draft.dock);
+            assert_eq!(saved.extensions.enabled, draft.extensions.enabled);
             assert!(!saved.top_bar.show_tray);
             assert!(saved.top_bar.auto_hide);
             assert_eq!(saved.placement.edge, DockEdge::Right);
@@ -948,6 +974,7 @@ target = '%WINDIR%\explorer.exe'
             let restored = parse(&fs::read_to_string(&path).map_err(io_error)?, &path)?;
             assert_eq!(restored.dock, moved);
             assert_eq!(restored.pinned, saved.pinned);
+            assert_eq!(restored.extensions.enabled, saved.extensions.enabled);
             Ok(())
         })();
         let _ = fs::remove_file(path);

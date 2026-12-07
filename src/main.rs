@@ -2,6 +2,7 @@
 
 mod config;
 mod dock;
+mod extensions;
 mod i18n;
 mod platform;
 mod topbar;
@@ -20,6 +21,21 @@ fn main() -> std::process::ExitCode {
     i18n::configure("auto");
     let mut args = std::env::args().skip(1);
     let result = match args.next().as_deref() {
+        Some("--extension-example") => {
+            return match (args.next(), args.next(), args.next()) {
+                (Some(example), Some(mode), Some(settings))
+                    if extensions::run_example(
+                        &example,
+                        &mode,
+                        std::path::Path::new(&settings),
+                    )
+                    .is_some() =>
+                {
+                    std::process::ExitCode::SUCCESS
+                }
+                _ => std::process::ExitCode::FAILURE,
+            };
+        }
         Some("--taskbar-watch") => {
             return if taskbar::watch(args).is_ok() {
                 std::process::ExitCode::SUCCESS

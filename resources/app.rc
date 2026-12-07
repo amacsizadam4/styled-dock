@@ -6,8 +6,8 @@
 302 SETTINGS_LOGO "assets/settings/windows.png"
 
 1 VERSIONINFO
-FILEVERSION 1,7,0,0
-PRODUCTVERSION 1,7,0,0
+FILEVERSION 1,8,0,0
+PRODUCTVERSION 1,8,0,0
 FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
 FILEFLAGS 0
 FILEOS VOS_NT_WINDOWS32
@@ -18,11 +18,11 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "FileDescription", "Styled Dock - macOS-inspired dock for Windows\0"
-            VALUE "FileVersion", "1.7.0\0"
+            VALUE "FileVersion", "1.8.0\0"
             VALUE "InternalName", "styled-dock\0"
             VALUE "OriginalFilename", "styled-dock.exe\0"
             VALUE "ProductName", "Styled Dock\0"
-            VALUE "ProductVersion", "1.7.0\0"
+            VALUE "ProductVersion", "1.8.0\0"
         END
     END
     BLOCK "VarFileInfo"
@@ -49,6 +49,12 @@ BEGIN
     PUSHBUTTON "Update and restart", 156, 280, 153, 148, 20
     LTEXT "", 157, 130, 180, 298, 30, SS_NOPREFIX
     PUSHBUTTON "Release notes", 160, 130, 211, 140, 17
+
+    LISTBOX 168, 130, 65, 298, 80, LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP
+    CONTROL "Enable extension", 169, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 130, 154, 120, 16
+    PUSHBUTTON "Configure...", 170, 253, 152, 86, 19
+    PUSHBUTTON "Refresh", 171, 342, 152, 86, 19
+    LTEXT "", 172, 130, 184, 298, 36, SS_NOPREFIX
 
     LTEXT "&Language", 231, 130, 74, 95, 11
     COMBOBOX 149, 249, 71, 179, 96, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
@@ -107,6 +113,8 @@ BEGIN
     CONTROL "Show Windows &Search", 146, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 130, 101, 298, 14
     CONTROL "Show &Task View", 164, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 130, 131, 298, 14
     CONTROL "Show &Downloads", 147, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 130, 161, 298, 14
+    CONTROL "Use Win+number for pinned apps", 166, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 130, 188, 298, 14
+    LTEXT "", 167, 130, 207, 298, 25, SS_NOPREFIX
 
     LISTBOX 120, 130, 65, 195, 74, LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP
     PUSHBUTTON "Move &up", 121, 333, 65, 95, 17
